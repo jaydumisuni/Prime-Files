@@ -5230,6 +5230,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prime-contracts"
+version = "0.1.0"
+source = "git+https://github.com/jaydumisuni/Prime-OS?rev=46361654d15ddd9f7579a7b75eb6ad41b8e3f229#46361654d15ddd9f7579a7b75eb6ad41b8e3f229"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "prime-files"
 version = "0.3.14"
 dependencies = [
@@ -5241,6 +5251,7 @@ dependencies = [
  "prime-files-launcher",
  "prime-files-models",
  "prime-files-pages",
+ "prime-files-prime",
  "prime-files-services",
  "prime-files-store",
  "prime-files-ui",
@@ -5334,6 +5345,7 @@ dependencies = [
  "prime-files-core",
  "prime-files-indexer",
  "prime-files-models",
+ "prime-files-prime",
  "prime-files-services",
  "prime-files-store",
  "prime-files-ui",
@@ -5350,6 +5362,17 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "prime-files-prime"
+version = "0.3.14"
+dependencies = [
+ "prime-contracts",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.17",
+ "uuid",
 ]
 
 [[package]]

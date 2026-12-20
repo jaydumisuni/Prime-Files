@@ -97,13 +97,23 @@ The first run exposed an IPC endpoint-path assumption on Windows LOCALAPPDATA. T
 
 The portability patch was then rechecked after Mobile-specific separation: the complete Linux workspace still passes `cargo check --locked --workspace`, and `prime-files-services` retains all 95 native tests plus its trash round-trip integration. For Android ARM64, NDK r27c was installed on the external lab disk and `prime-files-models`, `prime-files-core` and `prime-files-services` all pass `cargo check --locked --target aarch64-linux-android`. Desktop `trash` is excluded on Android/iOS; direct trash operations fail closed until the Mobile scoped-storage provider owns deletion/recovery.
 
+PF-4 then added the `prime-files-prime` typed authority-adapter crate. Eight adapter tests pass on KRATOS; the full Prime Files workspace remains green under `cargo check --locked --workspace`. The adapter crate also cross-checks for `aarch64-linux-android`. The Desktop app now probes Prime Core only when its socket exists, validates one host/generation across Storage/Hardware/Applications, carries that snapshot into all Explorer windows, and gates initial indexing using Prime Storage pressure. Standalone donor/Linux behavior remains available when Prime Core is absent.
+
 ## Qualification gates
 
 PF-0 Donor/provenance freeze — COMPLETE.
 PF-1 Shared Rust engine Linux compile/tests — COMPLETE.
 PF-2 Full Linux workspace compile — COMPLETE.
 PF-3 Linux runtime/window/first-frame + authenticated IPC/open-path handoff — MECHANICALLY PROVEN; visual/file-operation acceptance remains OPEN.
-PF-4 Prime subsystem adapters: Search, Storage Intelligence, Terminal, Exec, Core/PHI — OPEN.
+PF-4 Prime subsystem adapters — PARTIAL / MECHANICALLY PROVEN where authority exists:
+- Prime Core/Storage/Hardware/Application contracts are bound through the exact pinned `prime-contracts` from Prime-OS main `46361654d15ddd9f7579a7b75eb6ad41b8e3f229`.
+- Desktop uses HTTP/1.1 JSON over the production Core AF_UNIX contract with explicit `Prime-Interface-Accept: 1.0`, response-version enforcement, bounded responses and mixed host/generation rejection.
+- Prime Files startup accepts one coherent Storage/Hardware/Applications snapshot and uses authoritative Prime Storage pressure to suppress expensive initial indexing when pressure is LOW, CRITICAL or UNKNOWN.
+- Prime Exec is consumed only through the existing selected-application Shell launch contract; no raw-path execution bypass was invented.
+- Prime Search remains unavailable because no owning runtime/repository exists yet; Prime Files keeps bounded local/subtree search.
+- Prime Terminal remains unavailable because its repository is still roadmap-only with no qualified runtime/API.
+- PHI remains unavailable because it has no qualified resource-policy runtime; storage-pressure gating is explicitly not labelled PHI.
+- arbitrary file open-with remains unavailable because current Prime Core exposes application listing/launch but no file-to-application routing contract.
 PF-5 Desktop open/save/reveal/thumbnail/drag-drop/provider acceptance — OPEN.
 PF-6 Android shared lower-layer ARM64 compile — COMPLETE; scoped-storage/provider adapter — OPEN.
 PF-7 Mobile touch UI + provider/file-operation acceptance — OPEN.

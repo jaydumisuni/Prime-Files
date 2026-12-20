@@ -1,0 +1,20 @@
+[package]
+name = "prime-files-prime"
+description = "Prime OS authority adapters for Prime Files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+prime-contracts = { git = "https://github.com/jaydumisuni/Prime-OS", rev = "46361654d15ddd9f7579a7b75eb6ad41b8e3f229" }
+serde.workspace = true
+serde_json.workspace = true
+uuid = "1"
+thiserror.workspace = true
+
+[lints]
+workspace = true

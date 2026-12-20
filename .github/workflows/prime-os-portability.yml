@@ -51,3 +51,4 @@ jobs:
           cargo check --locked -p prime-files-models --target aarch64-linux-android
           cargo check --locked -p prime-files-core --target aarch64-linux-android
           cargo check --locked -p prime-files-services --target aarch64-linux-android
+          cargo check --locked -p prime-files-prime --target aarch64-linux-android

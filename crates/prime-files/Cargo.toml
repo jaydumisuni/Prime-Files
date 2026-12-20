@@ -24,6 +24,7 @@ prime-files-ui       = { path = "../prime-files-ui" }
 prime-files-pages    = { path = "../prime-files-pages" }
 prime-files-launcher = { path = "../prime-files-launcher" }
 prime-files-store    = { path = "../prime-files-store" }
+prime-files-prime    = { path = "../prime-files-prime" }
 gpui = "0.2"
 gpui-component = "0.5"
 tracing.workspace = true

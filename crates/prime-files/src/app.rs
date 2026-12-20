@@ -12,6 +12,7 @@ use gpui::{App, AppContext, Application, KeyBinding, WindowAppearance};
 use prime_files_core::config::{self, ConfigOverride, ThemeMode};
 use prime_files_core::telemetry::logging::{FileLogConfig, init_logging_with_file};
 use prime_files_launcher::{LauncherIndex, ToggleLauncher};
+use prime_files_prime::{CoreSnapshot, PrimeCoreClient, storage_work_budget};
 use prime_files_services::fs::trash;
 use prime_files_services::search::SearchService;
 use prime_files_store::{KvStore, RedbKvStore, StoreLogConfig};
@@ -59,6 +60,17 @@ impl PrimeFilesApp {
         let launcher_only = matches!(cli.command, Some(Command::Launcher));
         let initial_path = cli.path.clone();
         let background = cli.background;
+        let prime_core = probe_prime_core();
+        let storage_budget = prime_core.as_ref().map(|snapshot| storage_work_budget(&snapshot.storage));
+        if let Some(snapshot) = &prime_core {
+            tracing::info!(
+                target: "prime_files::prime",
+                generation = %snapshot.storage.generation_id,
+                hardware_revision = snapshot.hardware.graph.revision,
+                applications = snapshot.applications.applications.len(),
+                "Prime Core snapshot accepted"
+            );
+        }
 
         Application::new().with_assets(Assets).run(move |app: &mut App| {
             // Direct3D and DirectWrite are up by now (gpui's platform).
@@ -114,7 +126,18 @@ impl PrimeFilesApp {
             };
             // Initial indexing on GPUI's background executor, a thread pool
             // (replacing tokio::task::spawn_blocking; async-runtime.md §2).
-            if let Some(service) = &search_service
+            let allow_initial_indexing = storage_budget
+                .as_ref()
+                .is_none_or(|budget| budget.allow_indexing);
+            if !allow_initial_indexing {
+                if let Some(budget) = &storage_budget {
+                    tracing::warn!(
+                        target: "prime_files::prime",
+                        reason = budget.reason,
+                        "initial file indexing held by Prime Storage pressure"
+                    );
+                }
+            } else if let Some(service) = &search_service
                 && let Some(job) = service.take_initial_indexing_job()
             {
                 app.background_spawn(async move { job.run() }).detach();
@@ -125,6 +148,7 @@ impl PrimeFilesApp {
             // (`prime_files_pages::windows`).
             app.set_global(prime_files_pages::windows::WindowSetup {
                 search_service,
+                prime_core: prime_core.clone(),
                 store,
                 trash_ledger,
                 config_path: config_path.clone(),
@@ -141,6 +165,39 @@ impl PrimeFilesApp {
             prime_files_pages::startup::mark("window");
         });
     }
+}
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+fn probe_prime_core() -> Option<Arc<CoreSnapshot>> {
+    use prime_files_prime::UnixCoreTransport;
+
+    let socket = std::env::var_os("PRIME_CORE_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/run/prime/core.sock"));
+    if !socket.exists() {
+        tracing::info!(
+            target: "prime_files::prime",
+            socket = %socket.display(),
+            "Prime Core unavailable; continuing with standalone file services"
+        );
+        return None;
+    }
+    match PrimeCoreClient::new(UnixCoreTransport::new(&socket)).snapshot() {
+        Ok(snapshot) => Some(Arc::new(snapshot)),
+        Err(error) => {
+            tracing::warn!(
+                target: "prime_files::prime",
+                socket = %socket.display(),
+                "Prime Core snapshot rejected; continuing standalone: {error}"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(all(unix, not(any(target_os = "android", target_os = "ios")))))]
+fn probe_prime_core() -> Option<Arc<CoreSnapshot>> {
+    None
 }
 
 /// Binds the launcher's in-app summon key and handles it at application level.

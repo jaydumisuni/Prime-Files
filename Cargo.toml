@@ -11,6 +11,7 @@ members = [
   "crates/prime-files-pages",
   "crates/prime-files-launcher",
   "crates/prime-files-indexer",
+  "crates/prime-files-prime",
 ]
 exclude = ["web", "third_party/gpui"]
 
@@ -24,6 +25,7 @@ default-members = [
   "crates/prime-files-models",
   "crates/prime-files-services",
   "crates/prime-files-store",
+  "crates/prime-files-prime",
 ]
 
 [workspace.package]

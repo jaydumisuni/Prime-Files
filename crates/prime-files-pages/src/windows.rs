@@ -25,6 +25,7 @@ use gpui_component::Root;
 use gpui_component::resizable::ResizableState;
 use prime_files_core::config::{self, ConfigOverride};
 use prime_files_core::telemetry::LogErr as _;
+use prime_files_prime::CoreSnapshot;
 use prime_files_services::fs::trash::Ledger as TrashLedger;
 use prime_files_services::search::SearchService;
 use prime_files_store::{KvKey, KvStore, kv_key};
@@ -41,6 +42,8 @@ const WINDOW_KEY: KvKey = kv_key!("window.bounds");
 pub struct WindowSetup {
     /// The full-text search service, shared by every window.
     pub search_service: Option<Arc<SearchService>>,
+    /// One internally consistent Prime Core snapshot, when the Host exposes it.
+    pub prime_core: Option<Arc<CoreSnapshot>>,
     /// `state.redb`: the first window's tab session and its size.
     pub store: Option<Arc<dyn KvStore>>,
     /// The trash ledger (macOS only; nothing on Windows).
