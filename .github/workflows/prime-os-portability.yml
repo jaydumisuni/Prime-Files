@@ -35,8 +35,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Install Android NDK r27c
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "ndk;27.2.12479018"
       - name: Check platform-neutral Android candidates
         run: |
+          NDK="$ANDROID_HOME/ndk/27.2.12479018"
+          export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
           cargo check --locked -p prime-files-models --target aarch64-linux-android
           cargo check --locked -p prime-files-core --target aarch64-linux-android
           cargo check --locked -p prime-files-services --target aarch64-linux-android

@@ -1639,17 +1639,33 @@ fn on_own_thread(work: impl FnOnce() -> std::result::Result<(), ::trash::Error> 
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "android"), not(target_os = "ios")))]
 fn on_own_thread(work: impl FnOnce() -> std::result::Result<(), ::trash::Error>) -> Result<()> {
     work().map_err(|error| Error::Other(format!("failed to move to trash: {error}")))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn os_trash_delete(path: &Path) -> Result<()> {
     on_own_thread(|| ::trash::delete(path))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn os_trash_delete_all(paths: &[PathBuf]) -> Result<()> {
     on_own_thread(|| ::trash::delete_all(paths))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn os_trash_delete(_path: &Path) -> Result<()> {
+    Err(Error::Other(
+        "platform trash is unavailable without a scoped-storage provider".into(),
+    ))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn os_trash_delete_all(_paths: &[PathBuf]) -> Result<()> {
+    Err(Error::Other(
+        "platform trash is unavailable without a scoped-storage provider".into(),
+    ))
 }
 
 fn record_trashed(ledger: &dyn TrashLedger, captured: &prime_files_store::TrashEntry) -> Result<()> {

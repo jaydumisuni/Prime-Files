@@ -95,6 +95,8 @@ The native Linux ELF was then linked and launched in KRATOS's active XFCE/X11 se
 
 The first run exposed an IPC endpoint-path assumption on Windows LOCALAPPDATA. The adaptation now uses the existing XDG-aware state directory on non-Windows, with owner-only directory/file permissions (0700/0600). Focused IPC tests pass. Runtime proof then returned success for authenticated ping, open /tmp and current-folder queries; current reported /tmp. This is mechanical Linux runtime and shell-handoff proof, not final owner visual or broad file-operation acceptance.
 
+The portability patch was then rechecked after Mobile-specific separation: the complete Linux workspace still passes `cargo check --locked --workspace`, and `prime-files-services` retains all 95 native tests plus its trash round-trip integration. For Android ARM64, NDK r27c was installed on the external lab disk and `prime-files-models`, `prime-files-core` and `prime-files-services` all pass `cargo check --locked --target aarch64-linux-android`. Desktop `trash` is excluded on Android/iOS; direct trash operations fail closed until the Mobile scoped-storage provider owns deletion/recovery.
+
 ## Qualification gates
 
 PF-0 Donor/provenance freeze — COMPLETE.
@@ -103,7 +105,7 @@ PF-2 Full Linux workspace compile — COMPLETE.
 PF-3 Linux runtime/window/first-frame + authenticated IPC/open-path handoff — MECHANICALLY PROVEN; visual/file-operation acceptance remains OPEN.
 PF-4 Prime subsystem adapters: Search, Storage Intelligence, Terminal, Exec, Core/PHI — OPEN.
 PF-5 Desktop open/save/reveal/thumbnail/drag-drop/provider acceptance — OPEN.
-PF-6 Android lower-layer compile + scoped-storage adapter — OPEN.
+PF-6 Android shared lower-layer ARM64 compile — COMPLETE; scoped-storage/provider adapter — OPEN.
 PF-7 Mobile touch UI + provider/file-operation acceptance — OPEN.
 PF-8 rollback/recovery/security/resource-pressure tests — OPEN.
 PF-9 stable Prime Desktop/Mobile release integration — OPEN.

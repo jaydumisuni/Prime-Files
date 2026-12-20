@@ -38,16 +38,20 @@ grep = "0.4"
 dirs = "6.0"
 notify = "8"
 notify-debouncer-mini = "0.7"
-trash = "5"
 gpui = { version = "0.2", optional = true }
 syntect = { version = "5", default-features = false, features = ["default-fancy"], optional = true }
 
-# Restoring from the trash must not replace a file that appeared at the original
-# path in the meantime, and `std` has no no-replace rename. rustix wraps
-# `renameat2`/`renamex_np` without any `unsafe` of ours, which the workspace's
-# `unsafe_code = "deny"` requires.
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Unix file-operation safety uses descriptor-relative open/unlink helpers; Linux
+# and macOS additionally use no-replace rename. Android/iOS compile the shared
+# engine too, so rustix belongs to the Unix family rather than only desktop Unix.
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
+
+# The desktop trash crate has no Android/iOS backend. Mobile deletion is a
+# platform provider operation (SAF/MediaStore/scoped storage), not a direct
+# desktop filesystem call.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash = "5"
 
 # The same no-replace rename on Windows is `MoveFileExW` without the replacing
 # flag. Pinned to the version gpui and prime-files-pages already link.

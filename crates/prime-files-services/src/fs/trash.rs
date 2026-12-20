@@ -22,7 +22,11 @@ use std::time::SystemTime;
 
 // Only the freedesktop branch of `home_trash_dir` resolves an XDG base
 // directory; macOS reads the home directory instead.
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(
+    not(target_os = "macos"),
+    not(target_os = "android"),
+    not(target_os = "ios")
+))]
 use prime_files_core::config::paths;
 use prime_files_core::errors::{Error, Result};
 use prime_files_store::{TrashEntry, TrashId, TrashLedger};
@@ -378,6 +382,15 @@ pub enum Ledger {
 impl Ledger {
     /// Resolve what this platform needs, opening the database only where one is
     /// actually read.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub fn open() -> Self {
+        Self::Unavailable(
+            "Prime Files Mobile trash requires a scoped-storage provider; direct desktop trash is unavailable"
+                .into(),
+        )
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn open() -> Self {
         if !ledger_required() {
             return Self::KeptByOs;
@@ -450,13 +463,23 @@ where
 /// Items trashed from another volume go to that volume's own trash instead
 /// (`/Volumes/<name>/.Trashes/<uid>` on macOS); those are not tracked yet.
 pub fn home_trash_dir() -> Result<PathBuf> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err(Error::Other(
+            "desktop trash directory is unavailable on mobile; use a scoped-storage provider".into(),
+        ))
+    }
     #[cfg(target_os = "macos")]
     {
         let home = dirs::home_dir()
             .ok_or_else(|| Error::Other("could not determine the home directory".to_string()))?;
         Ok(home.join(".Trash"))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(
+        not(target_os = "macos"),
+        not(target_os = "android"),
+        not(target_os = "ios")
+    ))]
     {
         // The freedesktop layout, which `paths::data_home` already resolves
         // ($XDG_DATA_HOME, else ~/.local/share).
