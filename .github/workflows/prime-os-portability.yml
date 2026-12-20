@@ -1,0 +1,42 @@
+name: Prime OS portability
+
+on:
+  push:
+    branches:
+      - work/prime-os-adaptation-20261220
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-full-workspace:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libasound2-dev
+      - name: Check complete Linux workspace
+        run: cargo check --locked --workspace
+      - name: Test shared engine
+        run: cargo test --locked
+
+  android-shared-engine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - name: Check platform-neutral Android candidates
+        run: |
+          cargo check --locked -p prime-files-models --target aarch64-linux-android
+          cargo check --locked -p prime-files-core --target aarch64-linux-android
+          cargo check --locked -p prime-files-services --target aarch64-linux-android

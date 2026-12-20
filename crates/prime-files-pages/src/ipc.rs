@@ -3,8 +3,10 @@
 //! and the Listary plugin (`integrations/listary`) asking which folder is open
 //! and telling Prime Files where to go.
 //!
-//! A TCP socket on 127.0.0.1 with a random port, described in
-//! `%LOCALAPPDATA%\prime-files\ipc.json` together with a token generated per run.
+//! A TCP socket on 127.0.0.1 with a random port. Windows records it in
+//! `%LOCALAPPDATA%\prime-files\ipc.json`; Prime/Linux records it under the
+//! XDG state directory (`$XDG_STATE_HOME/prime-files/ipc.json`, or the
+//! `~/.local/state` fallback). The endpoint carries a token generated per run.
 //! The token is what keeps another local user, or a web page poking at
 //! localhost, from driving the explorer: only someone who can read the file in
 //! this user's profile has it. Each connection carries one JSON request line
@@ -62,9 +64,15 @@ struct Envelope {
     request: Request,
 }
 
+#[cfg(windows)]
 fn endpoint_file() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(local).join("prime-files").join("ipc.json"))
+}
+
+#[cfg(not(windows))]
+fn endpoint_file() -> Option<PathBuf> {
+    Some(prime_files_core::config::paths::state_dir().join("ipc.json"))
 }
 
 /// The native handle of `window`, for Win32 calls that need an owner.
@@ -266,15 +274,25 @@ fn answer(
 #[allow(clippy::disallowed_methods)]
 fn write_endpoint(endpoint: &Endpoint) -> std::io::Result<()> {
     let Some(file) = endpoint_file() else {
-        return Err(std::io::Error::other("LOCALAPPDATA is not set"));
+        return Err(std::io::Error::other("IPC state directory is unavailable"));
     };
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
     let text = serde_json::to_string_pretty(endpoint).map_err(std::io::Error::other)?;
     // Written whole and renamed into place, so a client never reads half a file.
     let partial = file.with_extension("json.tmp");
     std::fs::write(&partial, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))?;
+    }
     std::fs::rename(partial, file)
 }
 
@@ -454,6 +472,15 @@ mod tests {
         assert!(select.is_none());
         assert!(!folder.is_empty());
         assert!(folder_and_selection(&dir.path().join("missing")).is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn endpoint_uses_the_xdg_aware_state_directory() {
+        assert_eq!(
+            endpoint_file(),
+            Some(prime_files_core::config::paths::state_dir().join("ipc.json"))
+        );
     }
 
     #[test]

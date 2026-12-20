@@ -2699,7 +2699,12 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    pub use super::list_std as list;
+    use super::Listed;
+    use std::path::Path;
+
+    pub(super) fn list(folder: &Path, out: &mut Vec<Listed>) {
+        super::list_std(folder, out);
+    }
 
     pub fn fixed_drives() -> Vec<String> {
         vec!["/".to_string()]

@@ -225,12 +225,23 @@ mod windows_result {
 
 #[cfg(not(windows))]
 mod windows_result {
+    #[derive(Debug)]
     pub struct Error;
+
+    impl std::fmt::Display for Error {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("unsupported")
+        }
+    }
+
+    impl std::error::Error for Error {}
+
     impl Error {
         pub fn message(&self) -> String {
             String::from("unsupported")
         }
     }
+
     pub type Result<T> = std::result::Result<T, Error>;
 }
 

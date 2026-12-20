@@ -907,6 +907,7 @@ impl Found {
 }
 
 /// The analysis from the drive's table, as the indexer service streams it.
+#[cfg(target_os = "windows")]
 mod table {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1177,6 +1178,22 @@ mod table {
         }
     }
 }
+
+#[cfg(not(target_os = "windows"))]
+mod table {
+    use super::{Progress, Scan};
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    pub(super) fn scan(
+        _root: &str,
+        _readers: usize,
+        _progress: &Arc<Progress>,
+        _cancel: &Arc<AtomicBool>,
+    ) -> Option<Scan> {
+        None
+    }
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod platform {
