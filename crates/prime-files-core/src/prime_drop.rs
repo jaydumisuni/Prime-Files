@@ -103,3 +103,126 @@ mod tests {
     }
 }
 
+/// Device and transport labels supplied by the real discovery provider.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropPeer { pub id: String, pub name: String, pub transport: String }
+
+/// Incoming offer metadata supplied by the provider; not an accepted transfer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropOffer {
+    pub id: u64, pub transfer: u64, pub from_id: String, pub from_name: String,
+    pub names: Vec<String>, pub total_bytes: u64,
+}
+/// Panel requests are translated by the existing Ferry/native provider; the
+/// UI does not open sockets or write received files itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropCommand {
+    Visibility(Option<Visibility>), Refresh,
+    Send { peer_id: String, paths: Vec<PathBuf> },
+    Accept(u64), Decline(u64),
+}
+/// Native transport events corresponding to Ferry's NearbyListener callbacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DropEvent {
+    Peers(Vec<DropPeer>), Offer(DropOffer), Receiving(DropOffer),
+    OfferDismissed(u64),
+    Sending { transfer: u64, peer_id: String, peer_name: String, names: Vec<String>, total_bytes: u64 },
+    Progress { transfer: u64, done: u64, total: u64 },
+    Finished { transfer: u64, success: bool },
+    Disconnected,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DropTransfer {
+    pub transfer: u64, pub peer_id: String, pub peer_name: String, pub names: Vec<String>,
+    pub done: u64, pub total: u64, pub finished: Option<bool>,
+}
+impl DropTransfer {
+    /// Unknown totals get no fabricated percentage; 100 is a completion receipt.
+    pub fn percent(&self) -> Option<u8> {
+        if self.finished==Some(true) { return Some(100); }
+        if self.total==0 { return None; }
+        Some(((u128::from(self.done.min(self.total))*100/u128::from(self.total)).min(99)) as u8)
+    }
+}
+/// Presentation is only a projection of receipts; native providers still own
+/// peer discovery, accepted transfers, retries, and verified writes.
+#[derive(Default, Debug)]
+pub struct DropPresentation {
+    pub peers: Vec<DropPeer>, pub offer: Option<DropOffer>,
+    queued_offers: std::collections::VecDeque<DropOffer>,
+    pub sending: Option<DropTransfer>, pub receiving: Option<DropTransfer>,
+}
+impl DropPresentation {
+    fn consume_offer(&mut self,id:u64) {
+        if self.offer.as_ref().is_some_and(|o|o.id==id) { self.offer=self.queued_offers.pop_front(); }
+        else { self.queued_offers.retain(|o|o.id!=id); }
+    }
+    pub fn apply(&mut self,event:DropEvent) {
+        match event {
+            DropEvent::Peers(peers)=> self.peers=peers,
+            DropEvent::Offer(offer)=> {
+                if self.offer.as_ref().is_some_and(|o|o.id==offer.id) || self.queued_offers.iter().any(|o|o.id==offer.id) {return;}
+                if self.offer.is_none(){self.offer=Some(offer);}else{self.queued_offers.push_back(offer);}
+            }
+            DropEvent::OfferDismissed(id)=>self.consume_offer(id),
+            DropEvent::Receiving(o)=> {
+                self.consume_offer(o.id);
+                self.receiving=Some(DropTransfer {transfer:o.transfer,peer_id:o.from_id,peer_name:o.from_name,names:o.names,done:0,total:o.total_bytes,finished:None});
+            }
+            DropEvent::Sending{transfer,peer_id,peer_name,names,total_bytes}=> {
+                self.sending=Some(DropTransfer{transfer,peer_id,peer_name,names,done:0,total:total_bytes,finished:None});
+            }
+            DropEvent::Progress{transfer,done,total}=> {
+                for item in [&mut self.receiving,&mut self.sending].into_iter().flatten() {
+                    if item.transfer==transfer && item.finished.is_none() {
+                        item.total=total;
+                        item.done=item.done.max(done.min(total));
+                    }
+                }
+            }
+            DropEvent::Finished{transfer,success}=> {
+                for item in [&mut self.receiving,&mut self.sending].into_iter().flatten() {
+                    if item.transfer==transfer && item.finished.is_none() {item.finished=Some(success);}
+                }
+            }
+            DropEvent::Disconnected=> {
+                self.peers.clear(); self.offer=None; self.queued_offers.clear();
+                for item in [&mut self.receiving,&mut self.sending].into_iter().flatten() {
+                    if item.finished.is_none(){item.finished=Some(false);}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    fn offer() -> DropOffer { DropOffer { id: 8, transfer: 12, from_id: "peer-a".into(), from_name: "Device".into(), names: vec!["test.txt".into()], total_bytes: 1000 } }
+    #[test]
+    fn offer_is_not_receiving_until_provider_confirms() {
+        let mut view=DropPresentation::default();
+        view.apply(DropEvent::Offer(offer()));
+        assert_eq!(view.offer.as_ref().unwrap().id,8);
+        assert!(view.receiving.is_none());
+        view.apply(DropEvent::Progress { transfer:12, done:500, total:1000 });
+        assert!(view.receiving.is_none());
+        view.apply(DropEvent::Receiving(offer()));
+        assert!(view.offer.is_none());
+        assert_eq!(view.receiving.as_ref().unwrap().percent(),Some(0));
+        view.apply(DropEvent::Progress{transfer:12,done:640,total:1000});
+        assert_eq!(view.receiving.as_ref().unwrap().percent(),Some(64));
+    }
+    #[test]
+    fn progress_is_transfer_correlated_and_never_fake_complete() {
+        let mut view=DropPresentation::default();
+        view.apply(DropEvent::Sending {transfer:21,peer_id:"peer-a".into(),peer_name:"Device".into(),names:vec!["test.txt".into()],total_bytes:100});
+        view.apply(DropEvent::Progress{transfer:22,done:100,total:100});
+        assert_eq!(view.sending.as_ref().unwrap().percent(),Some(0));
+        view.apply(DropEvent::Progress{transfer:21,done:150,total:100});
+        assert_eq!(view.sending.as_ref().unwrap().percent(),Some(99));
+        view.apply(DropEvent::Finished{transfer:21,success:true});
+        assert_eq!(view.sending.as_ref().unwrap().percent(),Some(100));
+    }
+}
+
