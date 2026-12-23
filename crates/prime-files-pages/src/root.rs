@@ -645,7 +645,7 @@ impl Render for RootView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(if theme::is_glass() { linear_gradient(135.0,linear_color_stop(rgb(0x25394E),0.0),linear_color_stop(rgb(0x17132A),1.0)) } else { rgb(theme::bg()).into() })
+            .bg(if theme::is_glass() { gpui::linear_gradient(135.0,gpui::linear_color_stop(rgb(0x25394E),0.0),gpui::linear_color_stop(rgb(0x17132A),1.0)) } else { rgb(theme::bg()).into() })
             .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_account_action))

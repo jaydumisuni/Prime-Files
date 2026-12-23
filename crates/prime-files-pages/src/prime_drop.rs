@@ -141,7 +141,7 @@ impl Render for PrimeDropWindow {
             .child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD))
             .child(label(if enabled {"Native sharing provider not connected"} else {"Click the droplet to start sharing"},10.2,0x8597AF));
         let area = card(20.,309.,392.,79.).id("prime-drop-send-area").border_dashed().border_color(rgba(0x83AFE099))
-            .drag_over::<ExternalPaths>(|style,_,_,_| style.bg(rgb(0x243B58)))
+            .drag_over::<ExternalPaths>(|style,_,window,_| { window.set_file_drop_effect(FileDropEffect::Copy); style.bg(rgb(0x243B58)) })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.state.borrow_mut().add_paths(paths.paths().iter().cloned(),now());
                 this.queue_open=true; cx.notify();
@@ -206,7 +206,7 @@ impl Render for PrimeDropWindow {
         if let Some(guide)=self.guide {
             let mut tabs=div().flex().gap(px(2.)).h(px(29.)).rounded(px(9.)).bg(rgb(0x111C2E)).p(px(2.));
             for (i,g,name) in [(0,Guide::AirDrop,"AirDrop"),(1,Guide::QuickShare,"Quick Share")] {
-                tabs=tabs.child(div().id(("prime-drop-guide-tab",i)).flex_1().rounded(px(7.)).flex().items_center().justify_center().cursor_pointer()
+                tabs=tabs.child(div().id(("prime-drop-guide-tab",i as usize)).flex_1().rounded(px(7.)).flex().items_center().justify_center().cursor_pointer()
                     .when(guide==g,|d|d.bg(rgba(0x56749E88))).child(label(name,10.5,if guide==g {fg}else{sub}))
                     .on_click(cx.listener(move |this,_,_,cx| { this.guide=Some(g); cx.notify(); })));
             }

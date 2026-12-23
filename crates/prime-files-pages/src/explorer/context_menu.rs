@@ -86,7 +86,7 @@ enum Command {
 }
 
 impl Command {
-    const ALL: [Command; 64] = [
+    const ALL: [Command; 66] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
