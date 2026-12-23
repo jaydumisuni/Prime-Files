@@ -214,3 +214,118 @@ mod native_tests {
         assert_eq!(linux_file_limit(0xdeadbeef), None);
     }
 }
+
+/// A known per-file ceiling can refuse a copy without treating unknown
+/// capacity or sparse logical size as a definite space failure.
+pub fn check_known_file_limit(bytes: u64, max: Option<u64>) -> Result<(), AdmissionError> {
+    if let Some(max) = max {
+        if bytes > max {
+            return Err(AdmissionError::FileTooLarge { bytes, max });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn windows_file_limit(name: &str) -> Option<u64> {
+    if name.eq_ignore_ascii_case("FAT") || name.eq_ignore_ascii_case("FAT32") {
+        Some(FAT32_FILE_MAX)
+    } else if name.eq_ignore_ascii_case("exFAT") {
+        Some(i64::MAX as u64)
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn observe_windows_capacity(
+    directory: &std::path::Path,
+    queued_bytes: u64,
+    protected_bytes: u64,
+) -> std::io::Result<CapacityObservation> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetVolumeInformationW, GetVolumePathNameW,
+    };
+
+    let wide: Vec<u16> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; 32768];
+    let mut name = [0u16; 64];
+    let mut available = 0u64;
+    // SAFETY: terminated input, valid writable buffers, and valid output pointers.
+    // The observations are advisory: a later operation must still check identity
+    // and report any real I/O failure. Windows volume changes need revalidation.
+    unsafe {
+        GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root)
+            .map_err(std::io::Error::other)?;
+        GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, Some(&mut name))
+            .map_err(std::io::Error::other)?;
+        GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut available), None, None)
+            .map_err(std::io::Error::other)?;
+    }
+    let len = name.iter().position(|&unit| unit == 0).unwrap_or(name.len());
+    Ok(CapacityObservation {
+        available_bytes: Some(available),
+        max_file_bytes: windows_file_limit(&String::from_utf16_lossy(&name[..len])),
+        queued_bytes,
+        protected_bytes,
+    })
+}
+
+/// Fast-path proof at the copy boundary for files exceeding the FAT ceiling.
+/// Most files skip all volume queries. Failed observation or an unknown limit
+/// leaves the original native operation responsible for its normal I/O errors.
+/// This is not a reservation or a guarantee that the destination has room.
+pub fn preflight_large_copy(bytes: u64, destination: &std::path::Path) -> std::io::Result<()> {
+    if bytes <= FAT32_FILE_MAX {
+        return Ok(());
+    }
+    let Some(parent) = destination.parent() else { return Ok(()); };
+    // If replacing a symlink, its target volume may not match its parent.
+    if std::fs::symlink_metadata(destination).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    let maximum = observe_linux_capacity(parent, 0, 0).ok().and_then(|c| c.max_file_bytes);
+    #[cfg(windows)]
+    let maximum = observe_windows_capacity(parent, 0, 0).ok().and_then(|c| c.max_file_bytes);
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let maximum = None;
+    if let Err(AdmissionError::FileTooLarge { bytes, max }) = check_known_file_limit(bytes, maximum) {
+        return Err(std::io::Error::other(format!(
+            "Destination filesystem supports at most {max} bytes per file; source is {bytes} bytes."
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod large_copy_tests {
+    use super::*;
+
+    #[test]
+    fn only_confirmed_size_limit_can_stop_copy() {
+        assert!(check_known_file_limit(FAT32_FILE_MAX, Some(FAT32_FILE_MAX)).is_ok());
+        assert_eq!(check_known_file_limit(FAT32_FILE_MAX + 1, Some(FAT32_FILE_MAX)),
+            Err(AdmissionError::FileTooLarge { bytes: FAT32_FILE_MAX + 1, max: FAT32_FILE_MAX }));
+        assert!(check_known_file_limit(5_163_599_465, None).is_ok());
+        assert!(check_known_file_limit(5_163_599_465, Some(i64::MAX as u64)).is_ok());
+    }
+
+    #[test]
+    fn tiny_files_skip_native_volume_observation() {
+        let nonexistent = std::path::Path::new("/proc/prime-files-unavailable/fixture");
+        assert!(preflight_large_copy(42, nonexistent).is_ok());
+    }
+
+    #[test]
+    fn windows_filesystem_names_are_explicit() {
+        assert_eq!(windows_file_limit("FAT32"), Some(FAT32_FILE_MAX));
+        assert_eq!(windows_file_limit("FAT"), Some(FAT32_FILE_MAX));
+        assert_eq!(windows_file_limit("exFAT"), Some(i64::MAX as u64));
+        assert_eq!(windows_file_limit("NTFS"), None);
+        assert_eq!(windows_file_limit("unknown"), None);
+    }
+}

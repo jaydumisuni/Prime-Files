@@ -8,6 +8,7 @@
 //! calling `std::fs` directly (see `docs/explorer-essentials.md` §8).
 
 use crate::fs::trash;
+use crate::fs::transfer_admission::preflight_large_copy;
 use prime_files_core::errors::{Error, Result};
 use prime_files_store::TrashLedger;
 use std::ffi::OsStr;
@@ -879,6 +880,9 @@ pub fn copy_path(src: &Path, dst: &Path) -> Result<()> {
     } else if metadata.is_dir() {
         copy_dir_all(src, dst, Existing::Replace)
     } else {
+        if metadata.is_file() {
+            preflight_large_copy(metadata.len(), dst)?;
+        }
         fs::copy(src, dst)?;
         Ok(())
     }
@@ -923,6 +927,10 @@ fn copy_symlink(from: &Path, to: &Path, existing: Existing) -> Result<()> {
 // Copies the regular file `from` to `to`.
 fn copy_file(from: &Path, to: &Path, existing: Existing) -> Result<()> {
     if existing == Existing::Replace {
+        let metadata = fs::metadata(from)?;
+        if metadata.is_file() {
+            preflight_large_copy(metadata.len(), to)?;
+        }
         fs::copy(from, to)?;
         return Ok(());
     }
@@ -975,6 +983,10 @@ fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
     if transfers::should_stop() {
         return Err(ClaimFailure::untouched(std::io::Error::from_raw_os_error(ERROR_REQUEST_ABORTED)));
     }
+    let metadata = fs::metadata(from).map_err(ClaimFailure::untouched)?;
+    if metadata.is_file() {
+        preflight_large_copy(metadata.len(), to).map_err(ClaimFailure::untouched)?;
+    }
     let (source, destination) = (wide(from), wide(to));
     let transfer = transfers::Transfer::start(to);
     // SAFETY: both buffers are NUL-terminated UTF-16 and outlive the call, as
@@ -1012,6 +1024,10 @@ fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
     // Opening the source first, so a source that cannot be read fails before the
     // destination name is taken.
     let source = fs::File::open(from).map_err(ClaimFailure::untouched)?;
+    let metadata = source.metadata().map_err(ClaimFailure::untouched)?;
+    if metadata.is_file() {
+        preflight_large_copy(metadata.len(), to).map_err(ClaimFailure::untouched)?;
+    }
     let destination = claim_file(to).map_err(ClaimFailure::untouched)?;
     // Through the handle rather than the path: this is the entry `create_new`
     // itself made, so nothing that takes the name in between can be recorded as
