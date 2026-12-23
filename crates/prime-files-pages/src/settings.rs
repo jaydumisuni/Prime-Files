@@ -131,6 +131,7 @@ impl SettingsSection {
 
 // Portuguese names for the accents `theme::NAMED_ACCENTS` knows, same order.
 pub(crate) const ACCENT_LABELS: &[&str] = &[
+    "Prime",
     k!("Laranja"),
     k!("Amarelo"),
     k!("Lima"),
@@ -1971,6 +1972,7 @@ impl SettingsPage {
                         self.config_choice(
                             "theme-mode",
                             &[
+                                ("Prime Glass", mode == ThemeMode::Glass, "\"glass\""),
                                 (t!("Escuro"), mode == ThemeMode::Dark, "\"dark\""),
                                 (t!("Claro"), mode == ThemeMode::Light, "\"light\""),
                                 (t!("Igual ao Windows"), mode == ThemeMode::System, "\"system\""),
@@ -1979,7 +1981,7 @@ impl SettingsPage {
                             cx,
                         ),
                     )
-                    .reset(("theme", "mode"), mode == ThemeMode::Dark, "\"dark\""),
+                    .reset(("theme", "mode"), mode == ThemeMode::Glass, "\"glass\""),
                     Row::hint(
                         t!("Cor de destaque"),
                         if custom {
@@ -1990,7 +1992,7 @@ impl SettingsPage {
                         swatches,
                     )
                     .wide()
-                    .reset(("theme", "accent"), accent.eq_ignore_ascii_case("orange"), "\"orange\""),
+                    .reset(("theme", "accent"), accent.eq_ignore_ascii_case("prime"), "\"prime\""),
                 ],
             ),
             Group::titled(

@@ -333,6 +333,7 @@ impl WelcomePage {
                     .w_full()
                     .flex()
                     .gap(px(10.0))
+                    .child(theme_tile("welcome-glass", "Prime Glass", mode == ThemeMode::Glass, (0x142438, 0x25394E, 0x7BD9F2), cx, "\"glass\""))
                     .child(theme_tile("welcome-dark", t!("Escuro"), mode == ThemeMode::Dark, (0x1E1F22, 0x2A2C30, 0xDCDDE0), cx, "\"dark\""))
                     .child(theme_tile("welcome-light", t!("Claro"), mode == ThemeMode::Light, (0xFFFFFF, 0xF3F4F6, 0x1F2937), cx, "\"light\""))
                     .child(theme_tile("welcome-system", t!("Igual ao Windows"), mode == ThemeMode::System, (0x1E1F22, 0xF3F4F6, 0x9A9CA3), cx, "\"system\"")),
@@ -833,6 +834,7 @@ impl WelcomePage {
                     None => t!("Automático").to_string(),
                 };
                 let mode = match config.theme.mode {
+                    ThemeMode::Glass => "Prime Glass",
                     ThemeMode::Dark => t!("Escuro"),
                     ThemeMode::Light => t!("Claro"),
                     ThemeMode::System => t!("Igual ao Windows"),

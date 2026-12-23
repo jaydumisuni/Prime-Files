@@ -33,6 +33,7 @@ struct Mini {
     line: u32,
 }
 
+const GLASS: Mini = Mini { window: 0x142438, bar: 0x25394E, side: 0x1D3047, line: 0x7BD9F2 };
 const DARK: Mini = Mini { window: 0x1B1C1F, bar: 0x26272B, side: 0x222327, line: 0x3A3B40 };
 const LIGHT: Mini = Mini { window: 0xF7F7F8, bar: 0xE9E9EC, side: 0xEFEFF2, line: 0xCFCFD5 };
 
@@ -155,6 +156,7 @@ impl SettingsPage {
             div()
                 .flex()
                 .gap(px(10.0))
+                .child(self.theme_tile("home-theme-glass", "Prime Glass", ThemeMode::Glass, mode, cx))
                 .child(self.theme_tile("home-theme-dark", t!("Escuro"), ThemeMode::Dark, mode, cx))
                 .child(self.theme_tile("home-theme-light", t!("Claro"), ThemeMode::Light, mode, cx))
                 .child(self.theme_tile("home-theme-system", t!("Igual ao Windows"), ThemeMode::System, mode, cx)),
@@ -171,11 +173,13 @@ impl SettingsPage {
     ) -> Stateful<Div> {
         let selected = tile == current;
         let value = match tile {
+            ThemeMode::Glass => "\"glass\"",
             ThemeMode::Dark => "\"dark\"",
             ThemeMode::Light => "\"light\"",
             ThemeMode::System => "\"system\"",
         };
         let picture = match tile {
+            ThemeMode::Glass => mini_window(&GLASS).into_any_element(),
             ThemeMode::Dark => mini_window(&DARK).into_any_element(),
             ThemeMode::Light => mini_window(&LIGHT).into_any_element(),
             // One window, its left half dark and its right half light:

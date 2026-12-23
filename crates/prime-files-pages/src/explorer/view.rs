@@ -120,7 +120,7 @@ pub fn render(
         .size_full()
         .flex()
         .flex_col()
-        .bg(rgb(theme::bg()))
+        .bg(if theme::is_glass() { linear_gradient(135.0,linear_color_stop(rgb(0x20344B),0.0),linear_color_stop(rgb(0x142438),1.0)) } else { rgb(theme::bg()).into() })
         .relative()
         .track_focus(&page.focus_handle)
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

@@ -22,6 +22,8 @@ enum Command {
     ViewTree,
     ViewCompact,
     ToggleHidden,
+    PrimeDrop,
+    ThemeGlass,
     ThemeDark,
     ThemeLight,
     ThemeSystem,
@@ -90,6 +92,8 @@ impl Command {
         Command::ViewTree,
         Command::ViewCompact,
         Command::ToggleHidden,
+        Command::PrimeDrop,
+        Command::ThemeGlass,
         Command::ThemeDark,
         Command::ThemeLight,
         Command::ThemeSystem,
@@ -461,6 +465,7 @@ impl ExplorerPane {
                 Some(Command::Delete) => self.trash_paths(paths, cx),
                 Some(Command::Paste) => self.paste_into_folder(std::path::PathBuf::from(&folder), window, cx),
                 Some(Command::Refresh) => self.refresh_preview_listing(cx),
+                Some(Command::PrimeDrop) => crate::prime_drop::open(paths.into_iter().map(std::path::PathBuf::from).collect(), window, cx),
                 Some(Command::CopyPath) => self.copy_as_text(or_folder(&paths), cx),
                 Some(Command::Properties) => {
                     let paths = or_folder(&paths).into_iter().map(std::path::PathBuf::from).collect();
@@ -542,7 +547,7 @@ impl ExplorerPane {
             }
             MenuPurpose::Listing { target: Target::Items(paths), .. } => {
                 let menu = menu_config();
-                let mut before = Vec::new();
+                let mut before = vec![Entry::command(Command::PrimeDrop as u32, "Send via Prime Drop").with_icon("icons/folder-plus.svg")];
                 let mut after = Vec::new();
                 let mut windows = false;
                 for id in &menu.items {
@@ -1304,6 +1309,7 @@ impl ExplorerPane {
                     Entry::submenu(
                         t!("Tema"),
                         vec![
+                            Entry::radio(Command::ThemeGlass as u32, "Prime Glass", theme == ThemeMode::Glass),
                             Entry::radio(
                                 Command::ThemeDark as u32,
                                 t!("Escuro"),
@@ -1533,6 +1539,8 @@ impl ExplorerPane {
                 let value = if self.show_hidden { "false" } else { "true" };
                 self.write_config("ui", "show_hidden", value.to_string(), cx);
             }
+            Command::PrimeDrop => crate::prime_drop::open(self.selected_paths().into_iter().map(std::path::PathBuf::from).collect(), window, cx),
+            Command::ThemeGlass => self.write_config("theme", "mode", "\"glass\"".into(), cx),
             Command::ThemeDark => self.write_config("theme", "mode", "\"dark\"".into(), cx),
             Command::ThemeLight => self.write_config("theme", "mode", "\"light\"".into(), cx),
             Command::ThemeSystem => self.write_config("theme", "mode", "\"system\"".into(), cx),

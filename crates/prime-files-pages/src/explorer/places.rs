@@ -75,7 +75,8 @@ pub(crate) fn look() -> prime_files_core::config::SidebarLook {
 /// Reads the places. Slow (the Shell may touch network drives), so it runs
 /// on a background thread.
 pub fn load() -> Places {
-    let places = platform::load();
+    let mut places = platform::load();
+    if let Some(pc) = places.this_pc.as_mut() { pc.name = "This Machine".to_string(); }
     if let Ok(mut known) = IN_QUICK_ACCESS.lock() {
         *known = Some(
             places
@@ -161,7 +162,7 @@ pub fn open_in_explorer(parsing_name: &str) {
 pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 /// What This PC is called when the Shell's own name has not been read yet.
-pub const THIS_PC_NAME: &str = prime_files_core::k!("Este Computador");
+pub const THIS_PC_NAME: &str = "This Machine";
 
 /// Whether `address` is something inside This PC that is no folder on disk:
 /// a phone, a camera, a media server. Its address is the Shell's parsing

@@ -11,3 +11,6 @@ pub mod i18n;
 pub mod shortcuts;
 /// Logging and other telemetry setup.
 pub mod telemetry;
+
+/// Session-local Prime Drop interaction state.
+pub mod prime_drop;

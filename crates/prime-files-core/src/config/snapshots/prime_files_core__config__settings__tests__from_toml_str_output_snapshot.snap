@@ -6,7 +6,7 @@ expression: parsed
     Config {
         schema_version: 1,
         theme: Theme {
-            mode: Dark,
+            mode: Glass,
             accent: "teal",
         },
         ui: Ui {
@@ -136,7 +136,7 @@ expression: parsed
     [
         Diagnostic {
             level: Warning,
-            message: "invalid theme.mode \"neon\"; using Dark",
+            message: "invalid theme.mode \"neon\"; using Glass",
         },
         Diagnostic {
             level: Warning,

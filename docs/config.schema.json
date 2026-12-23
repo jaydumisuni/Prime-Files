@@ -960,13 +960,13 @@
       "description": "Appearance settings.",
       "properties": {
         "accent": {
-          "default": "orange",
+          "default": "prime",
           "description": "Accent colour: one of the named colours the settings page offers\n(`orange`, `blue`, `teal`, `green`, `purple`, `pink`, `red`) or a\n`#rrggbb` hex string. Anything else falls back to orange.",
           "type": "string"
         },
         "mode": {
           "$ref": "#/$defs/ThemeMode",
-          "default": "dark",
+          "default": "glass",
           "description": "Light/dark selection, or following the OS."
         }
       },
@@ -975,6 +975,11 @@
     "ThemeMode": {
       "description": "Light/dark appearance selection.",
       "oneOf": [
+        {
+          "const": "glass",
+          "description": "Prime Glass, the default navy and cyan/violet appearance.",
+          "type": "string"
+        },
         {
           "const": "system",
           "description": "Follow the operating system's light/dark preference.",
@@ -1269,8 +1274,8 @@
     "theme": {
       "$ref": "#/$defs/Theme",
       "default": {
-        "accent": "orange",
-        "mode": "dark"
+        "accent": "prime",
+        "mode": "glass"
       },
       "description": "Appearance settings."
     },

@@ -115,8 +115,8 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            mode: ThemeMode::Dark,
-            accent: "orange".to_string(),
+            mode: ThemeMode::Glass,
+            accent: "prime".to_string(),
         }
     }
 }
@@ -1095,8 +1095,10 @@ pub struct DiagnosticsStore {
 #[serde(rename_all = "lowercase")]
 /// Light/dark appearance selection.
 pub enum ThemeMode {
-    /// Follow the operating system's light/dark preference.
+    /// Prime Glass, the default navy and cyan/violet appearance.
     #[default]
+    Glass,
+    /// Follow the operating system's light/dark preference.
     System,
     /// Always use the light appearance.
     Light,
@@ -1108,6 +1110,7 @@ impl ThemeMode {
     /// Parse the `config.toml` / CLI / env spelling (`system`/`light`/`dark`).
     pub fn parse(value: &str) -> Option<Self> {
         match value {
+            "glass" => Some(Self::Glass),
             "system" => Some(Self::System),
             "light" => Some(Self::Light),
             "dark" => Some(Self::Dark),
@@ -1457,8 +1460,8 @@ impl Config {
              schema_version = {CURRENT_SCHEMA_VERSION}\n\
              \n\
              [theme]\n\
-             mode = \"dark\"   # \"system\" | \"light\" | \"dark\"\n\
-             accent = \"orange\"   # \"orange\" | \"blue\" | \"teal\" | \"green\" | \"purple\" | \"pink\" | \"red\" | hex\n\
+             mode = \"glass\"   # \"glass\" | \"system\" | \"light\" | \"dark\"\n\
+             accent = \"prime\"   # \"prime\" | \"orange\" | \"blue\" | \"teal\" | \"green\" | \"purple\" | \"pink\" | \"red\" | hex\n\
              \n\
              [ui]\n\
              language = \"auto\"   # \"auto\" (Windows region) | \"pt-BR\" | \"en\" | \"es\" | \"fr\" | \"de\" | \"it\" | \"ru\" | \"ja\" | \"zh-CN\" | \"ar\" | \"hu\"\n\
@@ -2464,8 +2467,8 @@ mod tests {
     fn defaults_match_spec() {
         let config = Config::default();
         assert_eq!(config.schema_version, 1);
-        assert_eq!(config.theme.mode, ThemeMode::Dark);
-        assert_eq!(config.theme.accent, "orange");
+        assert_eq!(config.theme.mode, ThemeMode::Glass);
+        assert_eq!(config.theme.accent, "prime");
         assert_eq!(config.ui.default_sort, SortOrder::Name);
         assert_eq!(config.ui.date_format, DateFormat::Date);
         assert!(!config.ui.show_hidden);
@@ -2666,7 +2669,7 @@ mod tests {
         // No errors: the file still loads.
         assert!(errors(&diagnostics).is_empty());
         // Bad fields fall back to defaults; others are untouched.
-        assert_eq!(config.theme.mode, ThemeMode::Dark);
+        assert_eq!(config.theme.mode, ThemeMode::Glass);
         assert_eq!(config.ui.default_sort, SortOrder::Name);
         assert!(!config.ui.show_hidden);
         // Three warnings: mode, default_sort, show_hidden.
@@ -2945,6 +2948,7 @@ mod tests {
 
     #[test]
     fn theme_mode_parse_accepts_only_known_spellings() {
+        assert_eq!(ThemeMode::parse("glass"), Some(ThemeMode::Glass));
         assert_eq!(ThemeMode::parse("system"), Some(ThemeMode::System));
         assert_eq!(ThemeMode::parse("light"), Some(ThemeMode::Light));
         assert_eq!(ThemeMode::parse("dark"), Some(ThemeMode::Dark));

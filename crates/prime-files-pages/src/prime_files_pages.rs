@@ -153,3 +153,6 @@ pub(crate) mod heap_count {
         LIVE.load(Ordering::Relaxed)
     }
 }
+
+/// Prime Drop popup and session queue.
+pub mod prime_drop;

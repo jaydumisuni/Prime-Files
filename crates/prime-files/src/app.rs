@@ -252,13 +252,14 @@ fn open_host_store() -> Option<Arc<dyn KvStore>> {
 /// never builds that root and would otherwise always open light.
 fn apply_theme_mode(mode: ThemeMode, app: &mut App) {
     let dark = match mode {
-        ThemeMode::Dark => true,
+        ThemeMode::Dark | ThemeMode::Glass => true,
         ThemeMode::Light => false,
         ThemeMode::System => matches!(
             app.window_appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     };
+    prime_files_ui::theme::theme::set_glass(mode == ThemeMode::Glass);
     prime_files_ui::theme::theme::set_dark(dark);
     let widget_mode = if dark {
         gpui_component::ThemeMode::Dark

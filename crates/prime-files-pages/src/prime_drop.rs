@@ -1,0 +1,233 @@
+//! Native, non-modal Prime Drop panel. Session selection is separate from
+//! transport discovery. No sample peers or manufactured progress in this view.
+use gpui::*;
+use gpui::prelude::*;
+use prime_files_core::prime_drop::{DropState, Visibility};
+use prime_files_ui::theme::theme;
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
+
+thread_local! {
+    static SESSION: Rc<RefCell<DropState>> = Rc::new(RefCell::new(DropState::default()));
+    static OPEN: RefCell<Option<WindowHandle<PrimeDropWindow>>> = const { RefCell::new(None) };
+}
+fn now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+pub fn open(paths: Vec<PathBuf>, parent: &Window, cx: &mut App) {
+    let state = SESSION.with(Clone::clone);
+    {
+        let mut s = state.borrow_mut();
+        s.tick(now(), false);
+        s.add_paths(paths, now());
+        s.show(now());
+    }
+    if let Some(handle) = OPEN.with(|o| *o.borrow()) {
+        if handle.update(cx, |_, window, cx| { window.activate_window(); cx.notify(); }).is_ok() {
+            return;
+        }
+    }
+    let parent_bounds = parent.window_bounds().get_bounds();
+    let origin = point(parent_bounds.origin.x + parent_bounds.size.width - px(452.0),
+                       parent_bounds.origin.y + px(72.0));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(432.0), px(432.0))))),
+        titlebar: None,
+        focus: true, show: true, kind: WindowKind::Floating,
+        is_movable: true, is_resizable: false, is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Blurred,
+        window_decorations: Some(WindowDecorations::Client),
+        ..Default::default()
+    };
+    match cx.open_window(options, |window, cx| {
+        window.set_window_title("Prime Drop");
+        cx.new(|cx| PrimeDropWindow::new(state, window, cx))
+    }) {
+        Ok(handle) => OPEN.with(|o| *o.borrow_mut() = Some(handle)),
+        Err(error) => tracing::warn!("could not open Prime Drop: {error}"),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guide { AirDrop, QuickShare }
+
+struct PrimeDropWindow {
+    state: Rc<RefCell<DropState>>,
+    timer_menu: bool,
+    guide: Option<Guide>,
+    queue_open: bool,
+    choosing: bool,
+}
+impl PrimeDropWindow {
+    fn new(state: Rc<RefCell<DropState>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // One low-frequency tick, no redraw unless visibility changes.
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep = this.update_in(cx, |this, window, cx| {
+                    let mut state = this.state.borrow_mut();
+                    let was_enabled = state.enabled();
+                    state.tick(now(), this.choosing || cx.has_active_drag());
+                    if !state.visible() { window.remove_window(); return false; }
+                    if was_enabled != state.enabled() { cx.notify(); }
+                    true
+                }).unwrap_or(false);
+                if !keep { break; }
+            }
+        }).detach();
+        Self { state, timer_menu: false, guide: None, queue_open: false, choosing: false }
+    }
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing { return; }
+        self.choosing = true;
+        let selected = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt: Some("Add to Prime Drop".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let selected = selected.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.choosing = false;
+                if let Ok(Ok(Some(paths))) = selected { this.state.borrow_mut().add_paths(paths, now()); }
+                this.state.borrow_mut().touch(now());
+                cx.notify();
+            });
+        }).detach();
+    }
+    fn hide(&mut self, window: &mut Window) {
+        self.state.borrow_mut().hide();
+        window.remove_window();
+    }
+}
+
+fn place(x: f32, y: f32, w: f32, h: f32) -> Div {
+    div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h))
+}
+fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
+    div().text_size(px(size)).text_color(rgb(color)).child(text.into())
+}
+fn border() -> Rgba { rgba(0x8AA4C830) }
+fn surface() -> Background {
+    linear_gradient(135.0, linear_color_stop(rgb(0x25394E), 0.0), linear_color_stop(rgb(if theme::is_glass() {0x202038} else {theme::bg_secondary()}), 1.0))
+}
+fn card(x: f32, y: f32, w: f32, h: f32) -> Div {
+    place(x,y,w,h).rounded(px(13.0)).border_1().border_color(border()).bg(rgba(0x0F1A2B88))
+}
+fn icon(path: &'static str, color: u32, size: f32) -> Svg {
+    svg().path(path).size(px(size)).text_color(rgb(color))
+}
+impl Render for PrimeDropWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.state.borrow();
+        let enabled = state.enabled();
+        let duration = state.duration();
+        let queued = state.paths().to_vec();
+        drop(state);
+        let count = queued.len();
+        let queue_open = self.queue_open && count > 0;
+        let fg = 0xEEF6FF;
+        let sub = 0x9BAFC7;
+        let accent = theme::accent();
+        let title = place(80.,18.,298.,55.).flex().flex_col().justify_center()
+            .child(label("Prime Drop",20.,fg).font_weight(FontWeight::BOLD))
+            .child(label(if enabled {"Share with nearby devices"} else {"Prime Drop is off"},10.8,sub))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this,_,window,_| { this.state.borrow_mut().touch(now()); window.start_window_move(); }));
+        let visibility = card(20.,96.,392.,39.).id("prime-drop-visibility").cursor_pointer().flex().items_center().px(px(11.)).gap(px(8.))
+            .child(div().size(px(9.)).rounded_full().bg(rgb(if enabled {0x68D7BE} else {0x748599})))
+            .child(label("Visibility",11.,0xB6C5D8)).child(div().flex_1())
+            .child(label(if enabled {"Nearby devices"} else {"Off"},10.8,fg))
+            .child(icon("icons/chevron-down.svg",sub,12.))
+            .on_click(cx.listener(|this,_,_,cx|{ this.timer_menu = !this.timer_menu; this.guide=None; this.state.borrow_mut().touch(now()); cx.notify(); }));
+        let empty = card(20.,173.,392.,120.).flex().flex_col().items_center().justify_center().gap(px(5.))
+            .child(icon("icons/wifi.svg",sub,24.))
+            .child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD))
+            .child(label(if enabled {"Native sharing provider not connected"} else {"Click the droplet to start sharing"},10.2,0x8597AF));
+        let area = card(20.,309.,392.,79.).id("prime-drop-send-area").border_dashed().border_color(rgba(0x83AFE099))
+            .drag_over::<ExternalPaths>(|style,_,_,_| style.bg(rgb(0x243B58)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.state.borrow_mut().add_paths(paths.paths().iter().cloned(),now());
+                this.queue_open=true; cx.notify();
+            }))
+            .child(place(18.,20.,38.,38.).flex().items_center().justify_center().child(icon("icons/folder-plus.svg",0xA4C5F3,32.)))
+            .child(place(67.,15.,198.,44.).flex().flex_col().justify_center()
+                .child(label(if count==0 {"Drop files here".to_string()} else {format!("{count} files ready")},12.4,fg).font_weight(FontWeight::SEMIBOLD))
+                .child(label(if count==0 {"or choose what to share"} else {"Choose a nearby device"},10.3,sub)))
+            .child(place(275.,22.,101.,34.).id("prime-drop-add").rounded(px(10.)).border_1().border_color(rgba(0xB2BAFF59))
+                .bg(linear_gradient(90.,linear_color_stop(rgb(0x6F4ED8),0.),linear_color_stop(rgb(accent),1.)))
+                .flex().items_center().justify_center().cursor_pointer()
+                .child(label(if count==0 {"Choose files"} else {"Add files"},10.7,0xFFFFFF).font_weight(FontWeight::SEMIBOLD))
+                .on_click(cx.listener(|this,_,window,cx|this.choose(window,cx))));
+        let footer = card(15.,394.,96.,30.).id("prime-drop-connect").flex().items_center().px(px(10.)).gap(px(8.)).cursor_pointer()
+            .child(icon("icons/wifi.svg",0x9DC3E7,15.)).child(label("Connect",10.7,0xB5C7DE))
+            .on_click(cx.listener(|this,_,_,cx| { this.guide=if this.guide.is_some(){None}else{Some(Guide::AirDrop)}; this.timer_menu=false; this.state.borrow_mut().touch(now()); cx.notify(); }));
+        let mut root = div().size_full().relative().rounded(px(25.)).border_1().border_color(rgba(0x83AFE093))
+            .bg(surface()).text_color(rgb(fg))
+            .on_mouse_move(cx.listener(|this,event:&MouseMoveEvent,_,cx| {
+                this.state.borrow_mut().touch(now());
+                let p=event.position;
+                let on_area=p.x>=px(20.) && p.x<=px(412.) && p.y>=px(309.) && p.y<=px(388.);
+                let on_queue=this.queue_open && p.x>=px(20.) && p.x<=px(296.) && p.y>=px(177.) && p.y<px(309.);
+                let next=on_area||on_queue;
+                if next!=this.queue_open { this.queue_open=next; cx.notify(); }
+            }))
+            .child(place(20.,18.,48.,56.).id("prime-drop-power").cursor_pointer().flex().items_center().justify_center()
+                .child(img(if enabled {"prime-drop/on.png"} else {"prime-drop/off.png"}).w(px(48.)).h(px(56.)))
+                .on_click(cx.listener(|this,_,_,cx| { let mut s=this.state.borrow_mut(); let on=!s.enabled(); s.set_enabled(on,now()); cx.notify(); })))
+            .child(title)
+            .child(place(393.,16.,26.,26.).id("prime-drop-close").rounded_full().bg(rgba(0xFFFFFF0B)).cursor_pointer().flex().items_center().justify_center()
+                .child(icon("icons/close.svg",0xB3C3D6,12.)).on_click(cx.listener(|this,_,window,_|this.hide(window))))
+            .child(place(20.,83.,392.,1.).bg(rgba(0xD1E0FD20)))
+            .child(visibility)
+            .child(place(21.,150.,250.,22.).flex().items_center().child(label("Nearby devices",11.6,0xCBD8E6).font_weight(FontWeight::SEMIBOLD)))
+            .child(place(379.,146.,22.,22.).flex().items_center().justify_center().child(icon("icons/refresh-cw.svg",0x83CDE5,15.)))
+            .child(empty).child(area).child(footer);
+        if self.timer_menu {
+            let mut menu = card(255.,139.,157.,125.).bg(rgb(0x22344A)).p(px(8.)).flex().flex_col().gap(px(2.))
+                .child(label("Keep on",10.4,0x9FB6CE).px(px(4.)));
+            for v in [Visibility::Seconds30, Visibility::Minutes10, Visibility::Always] {
+                menu=menu.child(div().id(("prime-drop-duration",v as usize)).h(px(27.)).rounded(px(6.)).px(px(10.)).flex().items_center().cursor_pointer()
+                    .when(v==duration,|d|d.bg(rgba(0x5379A4A6))).hover(|d|d.bg(rgb(0x314B65)))
+                    .child(label(v.label(),11.3,fg)).child(div().flex_1())
+                    .when(v==duration,|d|d.child(icon("icons/check.svg",0xA5F0DF,13.)))
+                    .on_click(cx.listener(move |this,_,_,cx| { this.state.borrow_mut().set_duration(v,now()); this.timer_menu=false; cx.notify(); })));
+            }
+            root=root.child(menu);
+        }
+        if queue_open {
+            let rows=queued.iter().enumerate().map(|(i,p)| {
+                let filename=p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned();
+                div().h(px(26.)).flex_shrink_0().rounded(px(6.)).bg(rgba(0x111E31AA)).px(px(8.)).flex().items_center().gap(px(8.))
+                    .child(icon("icons/file.svg",0xA4C5EE,13.)).child(label(filename,10.5,fg).flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap())
+                    .child(div().id(("prime-drop-remove",i)).cursor_pointer().size(px(20.)).flex().items_center().justify_center().child(icon("icons/close.svg",sub,11.))
+                        .on_click(cx.listener(move |this,_,_,cx| { this.state.borrow_mut().remove(i,now()); cx.notify(); })))
+            }).collect::<Vec<_>>();
+            root=root.child(card(20.,177.,276.,126.).bg(rgb(0x22344A)).p(px(10.)).flex().flex_col().gap(px(3.))
+                .child(label(format!("Queued files · {count}"),11.4,fg).font_weight(FontWeight::SEMIBOLD))
+                .child(div().id("prime-drop-queue-list").flex_1().overflow_y_scroll().flex().flex_col().gap(px(3.)).children(rows)));
+        }
+        if let Some(guide)=self.guide {
+            let mut tabs=div().flex().gap(px(2.)).h(px(29.)).rounded(px(9.)).bg(rgb(0x111C2E)).p(px(2.));
+            for (i,g,name) in [(0,Guide::AirDrop,"AirDrop"),(1,Guide::QuickShare,"Quick Share")] {
+                tabs=tabs.child(div().id(("prime-drop-guide-tab",i)).flex_1().rounded(px(7.)).flex().items_center().justify_center().cursor_pointer()
+                    .when(guide==g,|d|d.bg(rgba(0x56749E88))).child(label(name,10.5,if guide==g {fg}else{sub}))
+                    .on_click(cx.listener(move |this,_,_,cx| { this.guide=Some(g); cx.notify(); })));
+            }
+            let is_air=guide==Guide::AirDrop;
+            let header=div().flex().items_center().gap(px(12.)).child(div().size(px(40.)).rounded(px(13.)).bg(rgb(if is_air{0x3678CC}else{0xC8DDFF})).flex().items_center().justify_center()
+                .child(img(if is_air {"prime-drop/airdrop.png"} else {"prime-drop/quick-share.png"}).size(px(24.))))
+                .child(div().flex().flex_col().child(label(if is_air {"AirDrop"} else {"Quick Share"},13.,fg).font_weight(FontWeight::SEMIBOLD)).child(label(if is_air {"On your iPhone"} else {"On Android"},10.6,sub)));
+            let mut instructions=div().rounded(px(11.)).border_1().border_color(border()).bg(rgb(0x101A28)).flex().flex_col().p(px(6.)).gap(px(2.));
+            if is_air {
+                for (i,line) in ["Receiving Off","Contacts Only","Everyone for 10 Minutes"].iter().enumerate() {
+                    instructions=instructions.child(label(*line,10.5,fg).px(px(8.)).py(px(3.)).when(i==2,|d|d.bg(rgba(0x41689160)).rounded(px(6.))));
+                }
+            } else {
+                instructions=instructions.child(label("Receive",11.8,fg).text_center().py(px(8.)).rounded(px(7.)).bg(rgba(0x41689180)))
+                    .child(label("Keep this screen open",10.2,sub).text_center().py(px(6.)));
+            }
+            root=root.child(card(20.,152.,244.,230.).bg(rgb(0x1E2F44)).p(px(12.)).flex().flex_col().gap(px(8.)).child(tabs).child(header)
+                .child(label(if is_air {"Open Control Centre and tap AirDrop"} else {"Open Quick Settings and tap Quick Share"},10.2,0xB1C4DA))
+                .child(instructions).child(label("Setup guide · on your phone",9.4,0x8EA8C5).text_center()));
+        }
+        root
+    }
+}
+

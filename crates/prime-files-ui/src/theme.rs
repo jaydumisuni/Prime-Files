@@ -10,6 +10,10 @@ pub mod theme {
     // process-wide flag keeps them plain calls; the appearance is chosen once at
     // startup, before the first window opens, so no frame ever reads it torn.
     static DARK: AtomicBool = AtomicBool::new(false);
+    static GLASS: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_glass(glass: bool) { GLASS.store(glass, Ordering::Relaxed); }
+    pub fn is_glass() -> bool { GLASS.load(Ordering::Relaxed) }
 
     /// Selects the palette every token below reads from.
     pub fn set_dark(dark: bool) {
@@ -44,7 +48,8 @@ pub mod theme {
     /// Orange is the palette's own and carries no colour here: the two
     /// palettes tune it separately, which a single base colour cannot.
     pub const NAMED_ACCENTS: &[(&str, Option<u32>)] = &[
-        ("orange", None),
+        ("prime", None),
+        ("orange", Some(0xE0803F)),
         ("yellow", Some(0xEAB308)),
         ("lime", Some(0x84CC16)),
         ("green", Some(0x22C55E)),
@@ -223,8 +228,22 @@ pub mod theme {
         preview_backdrop: 0x141517,
     };
 
+    const GLASS_PALETTE: Palette = Palette {
+        gray_50: 0x1B2C40, gray_100: 0x25394E, gray_200: 0x354A65,
+        gray_300: 0x47617B, gray_400: 0x7189A4, gray_500: 0x9BAFC7,
+        gray_600: 0xB5C7DE, gray_700: 0xCBD8E6, gray_800: 0xE1EDF8,
+        gray_900: 0xEEF6FF, bg: 0x142438, bg_secondary: 0x1D3047,
+        bg_hover: 0x25394E, fg: 0xEEF6FF, fg_secondary: 0xB6C5D8,
+        muted: 0x8399B4, border: 0x354A65, border_hover: 0x6E91BA,
+        toolbar_bg: 0x111C2E, toolbar_hover: 0x25394E, toolbar_text: 0xB5C7DE,
+        toolbar_active_bg: 0x243A53, toolbar_border: 0x354A65,
+        accent: 0x7BD9F2, accent_hover: 0xA4E9FA, accent_subtle: 0x243B58,
+        accent_fg: 0x102236, danger: 0xFF929B, warning: 0xEAC17A,
+        preview_backdrop: 0x0F1728,
+    };
+
     fn palette() -> &'static Palette {
-        if is_dark() { &DARK_PALETTE } else { &LIGHT }
+        if is_glass() { &GLASS_PALETTE } else if is_dark() { &DARK_PALETTE } else { &LIGHT }
     }
 
     macro_rules! tokens {

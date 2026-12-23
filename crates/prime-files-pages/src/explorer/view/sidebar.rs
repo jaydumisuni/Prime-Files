@@ -347,7 +347,7 @@ fn render_section(
                 begin_group(list, "this-pc", String::new(), false, None, Draw { headers: false, ..draw }, first, cx);
             list = started;
             let this_pc = places.this_pc.clone().unwrap_or_else(|| Place {
-                name: t!("Este Computador").to_string(),
+                name: "This Machine".to_string(),
                 path: None,
                 parsing_name: THIS_PC.to_string(),
                 pinned: false,
@@ -944,7 +944,7 @@ fn render_band(
                     .this_pc
                     .as_ref()
                     .map(|place| place.name.clone())
-                    .unwrap_or_else(|| t!("Este Computador").to_string());
+                    .unwrap_or_else(|| "This Machine".to_string());
                 let mut drives = Vec::new();
                 if let Some(this_pc) = &places.this_pc {
                     drives.push(band_place(page, this_pc, "pc", label, icon_px, cx));

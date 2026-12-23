@@ -289,7 +289,7 @@ impl RootView {
         // palettes light.
         let mode = match config.theme.mode {
             config::ThemeMode::Light => GpuiThemeMode::Light,
-            config::ThemeMode::Dark => GpuiThemeMode::Dark,
+            config::ThemeMode::Dark | config::ThemeMode::Glass => GpuiThemeMode::Dark,
             // `system` follows the OS appearance reported by the window.
             config::ThemeMode::System => GpuiThemeMode::from(window.appearance()),
         };
@@ -308,6 +308,7 @@ impl RootView {
             crate::explorer::rebind_shortcuts(cx);
             cx.refresh_windows();
         }
+        theme::set_glass(config.theme.mode == config::ThemeMode::Glass);
         Self::apply_palette(mode, &config.theme.accent, window, cx);
 
         // Condense the (possibly multi-line) diagnostic to a single line plus the
@@ -644,7 +645,7 @@ impl Render for RootView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::bg()))
+            .bg(if theme::is_glass() { linear_gradient(135.0,linear_color_stop(rgb(0x25394E),0.0),linear_color_stop(rgb(0x17132A),1.0)) } else { rgb(theme::bg()).into() })
             .relative()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_account_action))
