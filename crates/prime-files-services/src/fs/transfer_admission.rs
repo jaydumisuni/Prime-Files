@@ -148,3 +148,69 @@ mod tests {
         assert_eq!(compare_volume(&old,&stamp("host","","boot-1","mount-5")),VolumeRelation::Unknown);
     }
 }
+
+/// Native Linux observation of one existing destination directory.
+/// Read both values through the same open descriptor so a path change between
+/// calls cannot mix measurements from two separate volumes. This observation
+/// does not hold the destination stable for subsequent writes.
+#[cfg(target_os = "linux")]
+pub fn observe_linux_capacity(
+    directory: &std::path::Path,
+    queued_bytes: u64,
+    protected_bytes: u64,
+) -> std::io::Result<CapacityObservation> {
+    use rustix::fs::{Mode, OFlags, fstatfs, fstatvfs, open};
+
+    let dir = open(directory, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let capacity = fstatvfs(&dir)?;
+    let filesystem = fstatfs(&dir)?;
+    Ok(CapacityObservation {
+        available_bytes: capacity.f_bavail.checked_mul(capacity.f_frsize),
+        max_file_bytes: linux_file_limit(filesystem.f_type as u64),
+        queued_bytes,
+        protected_bytes,
+    })
+}
+
+/// Known upper bounds, not a guarantee that every size below them fits.
+/// Linux FAT (MSDOS_SUPER_MAGIC) is bounded by its 32-bit file length.
+/// Native exFAT is also bounded by the kernel signed file offset.
+/// Ext4 and other variable-limit filesystems need further evidence.
+#[cfg(target_os = "linux")]
+fn linux_file_limit(magic: u64) -> Option<u64> {
+    match magic {
+        0x4d44 => Some(FAT32_FILE_MAX),
+        0x2011bab0 => Some(i64::MAX as u64),
+        _ => None,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod native_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn live_directory_reports_available_bytes() {
+        let path = std::env::temp_dir();
+        let result = observe_linux_capacity(&path, 0, 0).unwrap();
+        assert!(result.available_bytes.unwrap() > 0);
+        let native = rustix::fs::statvfs(&path).unwrap();
+        let expected = native.f_bavail.checked_mul(native.f_frsize).unwrap();
+        assert!(result.available_bytes.unwrap().abs_diff(expected) < 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn missing_destination_is_not_a_fabricated_volume() {
+        let path = Path::new("/proc/self/prime-files-nonexistent-destination");
+        assert!(observe_linux_capacity(path, 0, 0).is_err());
+    }
+
+    #[test]
+    fn file_limit_is_not_invented_for_unknown_filesystems() {
+        assert_eq!(linux_file_limit(0x4d44), Some(FAT32_FILE_MAX));
+        assert_eq!(linux_file_limit(0x2011bab0), Some(i64::MAX as u64));
+        assert_eq!(linux_file_limit(0xEF53), None);
+        assert_eq!(linux_file_limit(0xdeadbeef), None);
+    }
+}
