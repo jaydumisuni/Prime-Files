@@ -9,6 +9,33 @@ use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::OnceLock, time::{Duration,
 thread_local! {
     static SESSION: Rc<RefCell<DropState>> = Rc::new(RefCell::new(DropState::default()));
     static OPEN: RefCell<Option<WindowHandle<PrimeDropWindow>>> = const { RefCell::new(None) };
+    static LOCAL_DRAG: RefCell<Option<Vec<PathBuf>>> = const { RefCell::new(None) };
+}
+/// In-app Linux drag only, while the native Drop window is actually open.
+pub(crate) fn start_local_drag(paths: Vec<PathBuf>, cx: &mut App) -> bool {
+    if paths.is_empty() { return false; }
+    let Some(handle) = OPEN.with(|o| *o.borrow()) else { return false };
+    if handle.read(cx).is_err() { return false; }
+    LOCAL_DRAG.with(|drag| *drag.borrow_mut() = Some(paths));
+    true
+}
+pub(crate) fn cancel_local_drag() {
+    LOCAL_DRAG.with(|drag| { drag.borrow_mut().take(); });
+}
+fn in_send_area(p: Point<Pixels>) -> bool {
+    p.x >= px(20.) && p.x <= px(412.) && p.y >= px(309.) && p.y <= px(388.)
+}
+/// Mouse released from the originating explorer pane. Match screen coordinates
+/// to the actual movable Drop window, then enqueue without moving originals.
+pub(crate) fn finish_local_drag(position: Point<Pixels>, source: &Window, cx: &mut App) -> bool {
+    let Some(paths) = LOCAL_DRAG.with(|drag| drag.borrow_mut().take()) else { return false };
+    let Some(handle) = OPEN.with(|o| *o.borrow()) else { return false };
+    let screen = source.inner_window_bounds().get_bounds().origin + position;
+    handle.update(cx, |view, window, cx| {
+        let local = screen - window.inner_window_bounds().get_bounds().origin;
+        if !in_send_area(local) { return false; }
+        view.state.borrow_mut().add_paths(paths, now()); view.queue_open=true; cx.notify(); true
+    }).unwrap_or(false)
 }
 fn now() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
@@ -68,7 +95,7 @@ impl PrimeDropWindow {
                 let keep = this.update_in(cx, |this, window, cx| {
                     let mut state = this.state.borrow_mut();
                     let was_enabled = state.enabled();
-                    state.tick(now(), this.choosing || cx.has_active_drag());
+                    state.tick(now(), this.choosing || cx.has_active_drag() || LOCAL_DRAG.with(|d| d.borrow().is_some()));
                     if !state.visible() { window.remove_window(); return false; }
                     if was_enabled != state.enabled() { cx.notify(); }
                     true
@@ -81,7 +108,7 @@ impl PrimeDropWindow {
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing { return; }
         self.choosing = true;
-        let selected = cx.prompt_for_paths(PathPromptOptions { files: true, directories: true, multiple: true, prompt: Some("Add to Prime Drop".into()) });
+        let selected = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Add to Prime Drop".into()) });
         cx.spawn_in(window, async move |this, cx| {
             let selected = selected.await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -94,6 +121,7 @@ impl PrimeDropWindow {
     }
     fn hide(&mut self, window: &mut Window) {
         self.state.borrow_mut().hide();
+        cancel_local_drag();
         window.remove_window();
     }
 }
@@ -123,6 +151,8 @@ impl Render for PrimeDropWindow {
         drop(state);
         let count = queued.len();
         let queue_open = self.queue_open && count > 0;
+        let queue_h = 39.0 + 29.0 * count.min(3) as f32;
+        let queue_y = 303.0 - queue_h;
         let fg = 0xEEF6FF;
         let sub = 0x9BAFC7;
         let accent = theme::accent();
@@ -148,10 +178,10 @@ impl Render for PrimeDropWindow {
             }))
             .child(place(18.,20.,38.,38.).flex().items_center().justify_center().child(icon("icons/folder-plus.svg",0xA4C5F3,32.)))
             .child(place(67.,15.,198.,44.).flex().flex_col().justify_center()
-                .child(label(if count==0 {"Drop files here".to_string()} else {format!("{count} files ready")},12.4,fg).font_weight(FontWeight::SEMIBOLD))
+                .child(label(if count==0 {"Drop files here".to_string()} else {if count==1 {"1 file ready".to_string()} else {format!("{count} files ready")}},12.4,fg).font_weight(FontWeight::SEMIBOLD))
                 .child(label(if count==0 {"or choose what to share"} else {"Choose a nearby device"},10.3,sub)))
             .child(place(275.,22.,101.,34.).id("prime-drop-add").rounded(px(10.)).border_1().border_color(rgba(0xB2BAFF59))
-                .bg(linear_gradient(90.,linear_color_stop(rgb(0x6F4ED8),0.),linear_color_stop(rgb(accent),1.)))
+                .bg(linear_gradient(90.,linear_color_stop(rgb(0x6F4ED8),0.),linear_color_stop(rgb(if accent == theme::palette_accent() {0x287EAE} else {accent}),1.)))
                 .flex().items_center().justify_center().cursor_pointer()
                 .child(label(if count==0 {"Choose files"} else {"Add files"},10.7,0xFFFFFF).font_weight(FontWeight::SEMIBOLD))
                 .on_click(cx.listener(|this,_,window,cx|this.choose(window,cx))));
@@ -159,14 +189,20 @@ impl Render for PrimeDropWindow {
             .child(icon("icons/wifi.svg",0x9DC3E7,15.)).child(label("Connect",10.7,0xB5C7DE))
             .on_click(cx.listener(|this,_,_,cx| { this.guide=if this.guide.is_some(){None}else{Some(Guide::AirDrop)}; this.timer_menu=false; this.state.borrow_mut().touch(now()); cx.notify(); }));
         let mut root = div().size_full().relative().rounded(px(25.)).border_1().border_color(rgba(0x83AFE093))
-            .bg(surface()).text_color(rgb(fg))
-            .on_mouse_move(cx.listener(|this,event:&MouseMoveEvent,_,cx| {
+            .bg(surface()).font_family("DejaVu Sans").text_color(rgb(fg))
+            .when(theme::is_glass() && accent == theme::palette_accent(), |root| root.child(place(0.,0.,432.,432.).child(img("prime-drop/glass-background.png").size_full())))
+            .on_mouse_move(cx.listener(move |this,event:&MouseMoveEvent,_,cx| {
                 this.state.borrow_mut().touch(now());
                 let p=event.position;
                 let on_area=p.x>=px(20.) && p.x<=px(412.) && p.y>=px(309.) && p.y<=px(388.);
-                let on_queue=this.queue_open && p.x>=px(20.) && p.x<=px(296.) && p.y>=px(177.) && p.y<px(309.);
+                let on_queue=this.queue_open && p.x>=px(20.) && p.x<=px(296.) && p.y>=px(queue_y) && p.y<px(309.);
                 let next=on_area||on_queue;
                 if next!=this.queue_open { this.queue_open=next; cx.notify(); }
+            }))
+            .on_mouse_up(MouseButton::Left,cx.listener(|this,event:&MouseUpEvent,_,cx| {
+                if let Some(paths)=LOCAL_DRAG.with(|drag|drag.borrow_mut().take()) {
+                    if in_send_area(event.position) { this.state.borrow_mut().add_paths(paths,now()); this.queue_open=true; cx.notify(); }
+                }
             }))
             .child(place(20.,18.,48.,56.).id("prime-drop-power").cursor_pointer().flex().items_center().justify_center()
                 .child(img(if enabled {"prime-drop/on.png"} else {"prime-drop/off.png"}).w(px(48.)).h(px(56.)))
@@ -199,7 +235,7 @@ impl Render for PrimeDropWindow {
                     .child(div().id(("prime-drop-remove",i)).cursor_pointer().size(px(20.)).flex().items_center().justify_center().child(icon("icons/close.svg",sub,11.))
                         .on_click(cx.listener(move |this,_,_,cx| { this.state.borrow_mut().remove(i,now()); cx.notify(); })))
             }).collect::<Vec<_>>();
-            root=root.child(card(20.,177.,276.,126.).bg(rgb(0x22344A)).p(px(10.)).flex().flex_col().gap(px(3.))
+            root=root.child(card(20.,queue_y,276.,queue_h).bg(rgb(0x22344A)).p(px(10.)).flex().flex_col().gap(px(3.))
                 .child(label(format!("Queued files · {count}"),11.4,fg).font_weight(FontWeight::SEMIBOLD))
                 .child(div().id("prime-drop-queue-list").flex_1().overflow_y_scroll().flex().flex_col().gap(px(3.)).children(rows)));
         }

@@ -125,6 +125,7 @@ pub fn render(
         .track_focus(&page.focus_handle)
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
             let key_lc = event.keystroke.key.to_lowercase();
+            if key_lc == "escape" { crate::prime_drop::cancel_local_drag(); }
             let modifiers = event.keystroke.modifiers;
             let with_modifier = modifiers.platform || modifiers.control;
             // Escape lets go of a drag of a panel or an edge: nothing opens.
@@ -381,7 +382,8 @@ pub fn render(
         // drag ends there too.
         .on_mouse_up_out(
             gpui::MouseButton::Left,
-            cx.listener(|this, _event, _window, cx| {
+            cx.listener(|this, event:&MouseUpEvent, window, cx| {
+                crate::prime_drop::finish_local_drag(event.position,window,cx);
                 if this.finish_dock_drag(cx) {
                     cx.notify();
                 }
@@ -389,7 +391,8 @@ pub fn render(
         )
         .on_mouse_up(
             gpui::MouseButton::Left,
-            cx.listener(|this, _event, _window, cx| {
+            cx.listener(|this, event:&MouseUpEvent, window, cx| {
+                crate::prime_drop::finish_local_drag(event.position,window,cx);
                 if this.finish_dock_drag(cx) {
                     cx.notify();
                 }

@@ -343,9 +343,8 @@ pub fn render(
                 .child(tip(
                     "prime-drop-toolbar-tip", "Prime Drop".to_string(),
                     ListItem::new("prime-drop-toolbar").px(px(6.0)).py(px(3.0)).rounded(px(6.0))
-                        .on_click(cx.listener(|pane, _, window, cx| {
-                            let selected = pane.selected_paths().into_iter().map(std::path::PathBuf::from).collect();
-                            crate::prime_drop::open(selected, window, cx);
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            crate::prime_drop::open(Vec::new(), window, cx);
                         }))
                         .child(img("prime-drop/on.png").w(px(21.0)).h(px(25.0))),
                 ))
