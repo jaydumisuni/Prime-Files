@@ -129,6 +129,95 @@ impl ResumeBinding {
     pub fn stage_identity(&self) -> EntryId { self.stage }
 }
 
+// The existing transactional host KV is reused; this is not a new store.
+// Journal values are owner-local records, not remotely supplied authority.
+const JOURNAL_MAGIC: &[u8; 4] = b"PRJ1";
+const MAX_TOKEN: usize = 512;
+const MAX_RECORD: usize = 4096;
+
+fn journal_key(id: &str) -> io::Result<prime_files_store::KvKey> {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+        return Err(invalid("invalid transfer journal id"));
+    }
+    prime_files_store::KvKey::new("transfer_resume", id).map_err(io::Error::other)
+}
+fn encode_token(out: &mut Vec<u8>, token: &str) -> io::Result<()> {
+    if token.trim().is_empty() || token.len() > MAX_TOKEN {
+        return Err(invalid("invalid journal token"));
+    }
+    out.extend_from_slice(&(token.len() as u16).to_le_bytes());
+    out.extend_from_slice(token.as_bytes());
+    Ok(())
+}
+fn read_token(input: &mut &[u8]) -> io::Result<String> {
+    let len = u16::from_le_bytes(take::<2>(input)?) as usize;
+    if len == 0 || len > MAX_TOKEN || input.len() < len {
+        return Err(invalid("invalid journal token length"));
+    }
+    let (prefix, suffix) = input.split_at(len);
+    *input = suffix;
+    let value = std::str::from_utf8(prefix).map_err(|_| invalid("invalid journal token UTF-8"))?;
+    if value.trim().is_empty() {
+        return Err(invalid("empty journal token"));
+    }
+    Ok(value.to_owned())
+}
+fn take<const N: usize>(input: &mut &[u8]) -> io::Result<[u8; N]> {
+    if input.len() < N { return Err(invalid("truncated journal")); }
+    let (prefix, suffix) = input.split_at(N);
+    *input = suffix;
+    prefix.try_into().map_err(|_| invalid("truncated journal"))
+}
+
+impl ResumeBinding {
+    /// Persist the immutable binding into the caller's trusted host store.
+    /// The caller owns the stage directory and allocates unique serialized
+    /// transfer IDs. Do not overwrite a different binding for an existing ID.
+    pub fn persist(&self, store: &dyn prime_files_store::KvStore, id: &str) -> io::Result<()> {
+        let key = journal_key(id)?;
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(JOURNAL_MAGIC);
+        for value in [self.source.entry.0, self.source.entry.1, self.source.length,
+            self.source.modified.0 as u64, self.source.modified.1 as u64,
+            self.source.changed.0 as u64, self.source.changed.1 as u64,
+            self.stage.0, self.stage.1] {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        for token in [id, &self.volume.host, &self.volume.filesystem, &self.volume.boot, &self.volume.attachment] {
+            encode_token(&mut out, token)?;
+        }
+        if let Some(existing) = store.get(&key).map_err(io::Error::other)? {
+            return if existing == out { Ok(()) } else { Err(invalid("transfer id already binds a different stage")) };
+        }
+        store.put(&key, &out).map_err(io::Error::other)
+    }
+
+    /// Recover only record metadata. A recovered record does not confer file
+    /// access: reopen must prove native identity and verify source, attachment,
+    /// and actual stage content before any append.
+    pub fn recover(store: &dyn prime_files_store::KvStore, id: &str) -> io::Result<Option<Self>> {
+        let key = journal_key(id)?;
+        let Some(record) = store.get(&key).map_err(io::Error::other)? else { return Ok(None) };
+        if record.len() > MAX_RECORD { return Err(invalid("oversized journal")); }
+        let mut input = record.as_slice();
+        if &take::<4>(&mut input)? != JOURNAL_MAGIC { return Err(invalid("unknown journal version")); }
+        let mut n = || -> io::Result<u64> { Ok(u64::from_le_bytes(take::<8>(&mut input)?)) };
+        let source = SourceVersion {
+            entry: EntryId(n()?, n()?), length: n()?,
+            modified: (n()? as i64, n()? as i64), changed: (n()? as i64, n()? as i64),
+        };
+        let stage = EntryId(n()?, n()?);
+        if read_token(&mut input)? != id { return Err(invalid("journal transfer mismatch")); }
+        let volume = VolumeObservation { host: read_token(&mut input)?, filesystem: read_token(&mut input)?,
+            boot: read_token(&mut input)?, attachment: read_token(&mut input)? };
+        if !input.is_empty() || source.entry == stage
+            || compare_volume(&volume, &volume) != VolumeRelation::SameAttachment {
+            return Err(invalid("invalid journal binding"));
+        }
+        Ok(Some(Self { source, stage, volume }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +292,64 @@ mod tests {
         let mut actual = Vec::new();
         stage.file.read_to_end(&mut actual).unwrap();
         assert_eq!(actual, b"abc");
+    }
+
+    #[test]
+    fn durable_journal_round_trip_after_store_close() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("stage");
+        let journal = dir.path().join("state.redb");
+        fs::write(&src, b"abcdef").unwrap();
+        let mut source = File::open(&src).unwrap();
+        let mut stage = OwnedStage::create(&dst).unwrap();
+        stage.file.write_all(b"abc").unwrap();
+        stage.file.sync_all().unwrap();
+        let binding = ResumeBinding::capture(&source, &stage, volume()).unwrap();
+        {
+            let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+            binding.persist(&store, "test_transfer").unwrap();
+        }
+        drop(stage);
+        let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+        let recovered = ResumeBinding::recover(&store, "test_transfer").unwrap().unwrap();
+        assert!(ResumeBinding::recover(&store, "absent").unwrap().is_none());
+        let mut stage = OwnedStage::reopen(&dst, recovered.stage_identity()).unwrap();
+        assert_eq!(recovered.verify(&mut source, &mut stage, &volume(), || false).unwrap(), 3);
+        assert!(ResumeBinding::recover(&store, "bad/id").is_err());
+    }
+
+    #[test]
+    fn durable_journal_rejects_unrecognized_truncated_and_oversize_records() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig, KvStore, KvKey};
+        let store = RedbKvStore::open_in_memory(&StoreLogConfig::default()).unwrap();
+        let key = KvKey::new("transfer_resume", "fixture").unwrap();
+        for broken in [b"invalid".to_vec(), b"PRJ1".to_vec(), vec![0; 5000]] {
+            store.put(&key, &broken).unwrap();
+            assert!(ResumeBinding::recover(&store, "fixture").is_err());
+        }
+    }
+
+    #[test]
+    fn durable_journal_rejects_rebinding_and_cross_key_replay() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig, KvStore, KvKey};
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        fs::write(&src, b"abcdef").unwrap();
+        let source = File::open(&src).unwrap();
+        let a = OwnedStage::create(&dir.path().join("a")).unwrap();
+        let b = OwnedStage::create(&dir.path().join("b")).unwrap();
+        let first = ResumeBinding::capture(&source, &a, volume()).unwrap();
+        let second = ResumeBinding::capture(&source, &b, volume()).unwrap();
+        let store = RedbKvStore::open_in_memory(&StoreLogConfig::default()).unwrap();
+        first.persist(&store, "fixture").unwrap();
+        first.persist(&store, "fixture").unwrap();
+        assert!(second.persist(&store, "fixture").is_err());
+        let record = store.get(&KvKey::new("transfer_resume", "fixture").unwrap()).unwrap().unwrap();
+        store.put(&KvKey::new("transfer_resume", "other").unwrap(), &record).unwrap();
+        assert!(ResumeBinding::recover(&store, "other").is_err());
+        assert_eq!(ResumeBinding::recover(&store, "fixture").unwrap().unwrap().stage_identity(), a.identity().unwrap());
     }
 
     #[test]
