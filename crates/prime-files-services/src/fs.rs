@@ -14,3 +14,7 @@ pub mod transfer_admission;
 
 /// Bounded staged-prefix verification for resumable transfers.
 pub mod verified_resume;
+
+/// Exclusive Unix staged-copy ownership.
+#[cfg(unix)]
+pub mod owned_stage;
