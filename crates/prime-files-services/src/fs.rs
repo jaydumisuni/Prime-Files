@@ -11,3 +11,6 @@ pub mod trash;
 
 /// Transfer admission from typed storage and volume observations.
 pub mod transfer_admission;
+
+/// Bounded staged-prefix verification for resumable transfers.
+pub mod verified_resume;
