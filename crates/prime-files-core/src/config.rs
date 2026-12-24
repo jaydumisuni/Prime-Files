@@ -26,9 +26,9 @@ pub use settings::{
 pub use watcher::ConfigWatcher;
 
 /// Default window width on first launch (logical pixels).
-pub const WINDOW_WIDTH: f32 = 1280.0;
+pub const WINDOW_WIDTH: f32 = 990.0;
 /// Default window height on first launch (logical pixels).
-pub const WINDOW_HEIGHT: f32 = 780.0;
+pub const WINDOW_HEIGHT: f32 = 635.0;
 
 /// Initial width of the name column in the explorer table (logical pixels).
 pub const COL_NAME_WIDTH: f32 = 400.0;

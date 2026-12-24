@@ -784,16 +784,13 @@ pub(crate) fn human_size(bytes: u64) -> String {
 #[cfg(windows)]
 fn is_hidden(entry: &std::fs::DirEntry) -> bool {
     use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-    entry
-        .metadata()
-        .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
-        || entry.file_name().to_string_lossy().starts_with('.')
+    let attributes = entry.metadata().map_or(0, |metadata| metadata.file_attributes());
+    super::state::hidden_for_platform(&entry.file_name().to_string_lossy(), attributes, true)
 }
 
 #[cfg(not(windows))]
 fn is_hidden(entry: &std::fs::DirEntry) -> bool {
-    entry.file_name().to_string_lossy().starts_with('.')
+    super::state::hidden_for_platform(&entry.file_name().to_string_lossy(), 0, false)
 }
 
 #[cfg(test)]

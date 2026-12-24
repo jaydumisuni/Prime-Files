@@ -1605,7 +1605,11 @@ fn sort_key_from_config(order: config::SortOrder) -> SortKey {
 }
 
 pub(crate) fn entry_is_hidden(entry: &FileEntryDto) -> bool {
-    is_hidden(&entry.name) || cfg!(windows) && entry.attributes & 0x2 != 0
+    hidden_for_platform(&entry.name, entry.attributes, cfg!(windows))
+}
+
+pub(crate) fn hidden_for_platform(name: &str, attributes: u32, windows: bool) -> bool {
+    if windows { attributes & 0x2 != 0 } else { is_hidden(name) }
 }
 
 pub(crate) fn is_hidden(name: &str) -> bool {
@@ -1622,6 +1626,18 @@ mod tests {
         assert!(is_hidden("..git"));
         assert!(!is_hidden("visible.txt"));
         assert!(!is_hidden(""));
+    }
+
+    #[test]
+    fn hidden_policy_matches_platform_semantics() {
+        // Windows treats a leading dot as an ordinary filename, including
+        // the .workspace directory that can be the only child of a folder.
+        assert!(!hidden_for_platform(".workspace", 0x10, true));
+        assert!(!hidden_for_platform(".gitignore", 0, true));
+        assert!(hidden_for_platform("private", 0x12, true));
+        assert!(hidden_for_platform(".workspace", 0x12, true));
+        assert!(hidden_for_platform(".workspace", 0, false));
+        assert!(!hidden_for_platform("ordinary", 2, false));
     }
 
     #[test]
