@@ -329,3 +329,95 @@ mod large_copy_tests {
         assert_eq!(windows_file_limit("unknown"), None);
     }
 }
+
+/// Observe a local UUID-backed filesystem through an already-held handle.
+/// Uses the same device identity concept as Prime Storage, augmented with
+/// the kernel's non-recycled mount ID and current boot. The caller supplies
+/// the established owner-local host ID. No mount-path match or guess from a
+/// drive name can qualify a resume. Anonymous/remote or older-kernel mounts
+/// stay unqualified for resume; ordinary copies remain unaffected.
+///
+/// UUID equality alone is not physical-media identity (clones can share a
+/// UUID). A different attachment always requires independent requalification,
+/// which is deliberately not conferred by this observation.
+#[cfg(target_os = "linux")]
+pub fn observe_linux_attachment(handle: &std::fs::File, host: &str) -> std::io::Result<VolumeObservation> {
+    use std::{fs, io, os::unix::fs::{FileTypeExt, MetadataExt}};
+    use rustix::fs::{AtFlags, StatxFlags, fstatfs, statx};
+
+    let unavailable = |message| io::Error::new(io::ErrorKind::Unsupported, message);
+    if host.trim().is_empty() || host.len() > 512 {
+        return Err(unavailable("established host identity required"));
+    }
+    let metadata = handle.metadata()?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(unavailable("attachment requires a file or directory handle"));
+    }
+    // Linux UAPI STATX_MNT_ID_UNIQUE (0x4000, Linux 6.8+). Unlike
+    // STATX_MNT_ID this identifier is not recycled during the same boot.
+    // rustix 1.1.4 exposes the returned field but not the newer named bit.
+    let unique = StatxFlags::from_bits_retain(0x4000);
+    let mount = statx(handle, "", AtFlags::EMPTY_PATH, unique)?;
+    if mount.stx_mask & unique.bits() == 0 || mount.stx_mnt_id == 0 {
+        return Err(unavailable("kernel did not supply a unique mount identity"));
+    }
+
+    // udev's existing device-to-UUID mapping is reused for the one held
+    // device. This is not a second mount inventory or capacity scanner.
+    let mut uuid = None;
+    for entry in fs::read_dir("/dev/disk/by-uuid")? {
+        let entry = entry?;
+        let Ok(device) = fs::metadata(entry.path()) else { continue };
+        if !device.file_type().is_block_device() || device.rdev() != metadata.dev() { continue; }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { return Err(unavailable("invalid filesystem UUID")); };
+        if name.len() < 4 || name.len() > 64 || !name.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+            return Err(unavailable("invalid filesystem UUID"));
+        }
+        if uuid.replace(name.to_ascii_lowercase()).is_some() {
+            return Err(unavailable("ambiguous filesystem UUID"));
+        }
+    }
+    let uuid = uuid.ok_or_else(|| unavailable("no UUID-backed local block device for handle"))?;
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let boot = boot.trim();
+    if boot.len() != 36 || !boot.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        return Err(unavailable("invalid boot identity"));
+    }
+    let kind = fstatfs(handle)?.f_type;
+    // The descriptor holds the mount, so no later path lookup supplies its identity.
+    Ok(VolumeObservation {
+        host: host.to_owned(),
+        filesystem: format!("uuid:{uuid}:type:{kind:x}"),
+        boot: boot.to_owned(),
+        attachment: format!("mnt-unique:{}", mount.stx_mnt_id),
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod native_attachment_tests {
+    use super::*;
+    use std::fs::File;
+
+    // The actual test worktree's filesystem must be a local UUID-backed
+    // mount for this host qualification. Do not substitute a simulated mount.
+    #[test]
+    #[ignore = "requires a local UUID-backed filesystem and Linux unique mount IDs; run in host qualification"]
+    fn actual_descriptor_identity_matches_same_mount_and_different_directories() {
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let child = dir.path().join("entry");
+        std::fs::write(&child, b"attachment proof").unwrap();
+        let first = observe_linux_attachment(&File::open(dir.path()).unwrap(), "local-test-host").unwrap();
+        let second = observe_linux_attachment(&File::open(&child).unwrap(), "local-test-host").unwrap();
+        assert_eq!(compare_volume(&first, &second), VolumeRelation::SameAttachment);
+        assert!(first.filesystem.starts_with("uuid:"));
+        assert!(first.attachment.starts_with("mnt-unique:"));
+        assert_eq!(compare_volume(&first, &observe_linux_attachment(&File::open(&child).unwrap(), "other-host").unwrap()), VolumeRelation::DifferentVolume);
+    }
+
+    #[test]
+    fn pseudo_filesystem_or_missing_host_cannot_mint_durable_attachment() {
+        assert!(observe_linux_attachment(&File::open("/proc/self").unwrap(), "local-test-host").is_err());
+        assert!(observe_linux_attachment(&File::open(std::env::current_dir().unwrap()).unwrap(), "").is_err());
+    }
+}
