@@ -425,6 +425,143 @@ impl ResumeBinding {
     }
 }
 
+/// Result of an explicitly requested same-attachment staged copy.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub enum CopyJobOutcome {
+    /// The verified private prefix and journal are retained for explicit resume.
+    Paused,
+    /// The selected name is published, durable, and its journal removed.
+    Published,
+    /// Publication happened; never retry as a failed ordinary copy.
+    PublishedNeedsAttention(io::Error),
+}
+
+#[cfg(target_os = "linux")]
+fn copy_stage_dir_name(id: &str) -> io::Result<String> {
+    journal_key(id)?;
+    Ok(format!(".prime-files-resume-{id}"))
+}
+
+#[cfg(target_os = "linux")]
+fn open_private_stage_dir(destination: &File, leaf: &str) -> io::Result<File> {
+    let dir = File::from(fs::openat(destination, leaf,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())?);
+    if dir.metadata()?.mode() & 0o077 != 0 {
+        return Err(invalid("copy stage directory is not private"));
+    }
+    Ok(dir)
+}
+
+/// Allocate a private stage and persist its exact source and selected target.
+/// The owner-local store must be exclusively opened by this application.
+/// IDs are allocated once by the copy coordinator and never reused across jobs.
+/// Ordinary fast, sparse, recursive and move paths do not use this function.
+#[cfg(target_os = "linux")]
+pub fn prepare_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
+    source: &File, destination: &File, name: &std::ffi::OsStr, host: &str) -> io::Result<()> {
+    use super::transfer_admission::observe_linux_attachment;
+    use rustix::fs::AtFlags;
+    static PREPARATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PREPARATION.lock().map_err(|_| io::Error::other("copy preparation mutex poisoned"))?;
+    let dir_name = copy_stage_dir_name(id)?;
+    leaf_bytes(name)?;
+    let meta = source.metadata()?;
+    source_version(source)?;
+    if meta.blocks().saturating_mul(512) < meta.len() {
+        return Err(invalid("sparse source requires the ordinary copy path"));
+    }
+    observe_linux_attachment(destination, host)?;
+    if ResumeBinding::recover(store, id)?.is_some() {
+        return Err(invalid("copy id already has a journal"));
+    }
+    match fs::statat(destination, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists")),
+        Err(rustix::io::Errno::NOENT) => (),
+        Err(e) => return Err(e.into()),
+    }
+    fs::mkdirat(destination, dir_name.as_str(), Mode::RUSR | Mode::WUSR | Mode::XUSR)?;
+    let dir = open_private_stage_dir(destination, &dir_name)?;
+    let result = (|| {
+        let file = File::from(fs::openat(&dir, "part", OFlags::RDWR | OFlags::CREATE | OFlags::EXCL
+            | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?);
+        identity(&file)?;
+        file.try_lock().map_err(io::Error::from)?;
+        let stage = OwnedStage { file };
+        let b = ResumeBinding::capture_copy_linux(source, &stage, &dir, std::ffi::OsStr::new("part"),
+            destination, name, host)?;
+        stage.file.sync_all()?;
+        dir.sync_all()?;
+        destination.sync_all()?;
+        b.persist(store, id)
+    })();
+    // A failed/ambiguous journal commit is not authority to remove data.
+    // Leave the private, uniquely allocated directory for explicit inspection.
+    result
+}
+
+/// Continue only a previously prepared copy ID and exact target. The caller
+/// supplies the original source handle and selected destination descriptor.
+/// A pause is not a cancellation of ordinary copy, nor a final publication.
+#[cfg(target_os = "linux")]
+pub fn continue_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
+    source: &mut File, destination: &File, name: &std::ffi::OsStr,
+    host: &str, mut should_pause: impl FnMut() -> bool) -> io::Result<CopyJobOutcome> {
+    use rustix::fs::AtFlags;
+    use super::transfer_admission::observe_linux_attachment;
+    let dir_name = copy_stage_dir_name(id)?;
+    let b = ResumeBinding::recover(store, id)?.ok_or_else(|| invalid("no copy journal"))?;
+    let target = b.target.as_ref().ok_or_else(|| invalid("not a copy job journal"))?;
+    if directory_id(destination)? != target.destination_dir || leaf_bytes(name)? != target.destination_name
+        || compare_volume(&b.volume, &observe_linux_attachment(destination,host)?) != VolumeRelation::SameAttachment {
+        return Err(invalid("copy destination changed"));
+    }
+    let dir = open_private_stage_dir(destination, &dir_name)?;
+    if CopyTarget::capture(&dir, std::ffi::OsStr::new("part"), destination, name)? != *target {
+        return Err(invalid("private stage directory changed"));
+    }
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let fd = match fs::openat(&dir,"part",OFlags::RDWR | flags,Mode::empty()) {
+        // A crash after copying source permissions may leave a complete,
+        // read-only stage. Verification can still publish that exact file.
+        Err(rustix::io::Errno::ACCESS) => fs::openat(&dir,"part",OFlags::RDONLY | flags,Mode::empty())?,
+        other => other?,
+    };
+    let file = File::from(fd);
+    if identity(&file)? != b.stage { return Err(invalid("copy stage changed")); }
+    file.try_lock().map_err(io::Error::from)?;
+    let mut stage = OwnedStage { file };
+    match b.resume_linux(source,&mut stage,host,&mut should_pause) {
+        Err(e) if e.kind()==io::ErrorKind::Interrupted => return Ok(CopyJobOutcome::Paused),
+        Err(e) => return Err(e),
+        Ok(_) => (),
+    }
+    // Match the ordinary Unix copy path's source permissions using held handles.
+    stage.file.set_permissions(source.metadata()?.permissions())?;
+    let receipt = match b.publish_linux(source,&mut stage,&dir,std::ffi::OsStr::new("part"),
+        destination,name,host,&mut should_pause) {
+        Err(e) if e.kind()==io::ErrorKind::Interrupted => return Ok(CopyJobOutcome::Paused),
+        Err(e) => return Err(e),
+        Ok(r) => r,
+    };
+    if let PublishReceipt::PublishedNotDurable(e) = receipt {
+        return Ok(CopyJobOutcome::PublishedNeedsAttention(e));
+    }
+    // Only remove our empty named directory, still matching the journal;
+    // never recursively clean a replacement or other file.
+    let cleanup = (|| {
+        let current = open_private_stage_dir(destination,&dir_name)?;
+        if directory_id(&current)? != target.stage_dir { return Err(invalid("stage directory was replaced")); }
+        fs::unlinkat(destination,dir_name.as_str(),AtFlags::REMOVEDIR)?;
+        destination.sync_all()?;
+        store.delete(&journal_key(id)?).map_err(io::Error::other)
+    })();
+    Ok(match cleanup {
+        Ok(()) => CopyJobOutcome::Published,
+        Err(e) => CopyJobOutcome::PublishedNeedsAttention(e),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,6 +850,50 @@ mod tests {
         assert_eq!(fs::read(&stage_path).unwrap(), b"exact bytes");
         assert!(matches!(b.publish_linux(&mut source, &mut stage, &sd, OsStr::new("part"), &dest, OsStr::new("final"), "local-test-host", || false).unwrap(), PublishReceipt::Durable));
         assert_eq!(fs::read(d.path().join("destination/final")).unwrap(), b"exact bytes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires actual local UUID-backed filesystem"]
+    fn real_copy_job_pauses_then_recovers_same_target_and_cleans_journal() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig};
+        use std::os::unix::fs::PermissionsExt;
+        use std::ffi::OsStr;
+        let d = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        fs::create_dir(d.path().join("destination")).unwrap();
+        let destination = File::open(d.path().join("destination")).unwrap();
+        let bytes: Vec<u8> = (0..800_003).map(|i| (i % 251) as u8).collect();
+        let source_path=d.path().join("source");
+        fs::write(&source_path,&bytes).unwrap();
+        fs::set_permissions(&source_path,fs::Permissions::from_mode(0o640)).unwrap();
+        let mut source=File::open(&source_path).unwrap();
+        let journal=d.path().join("store.redb");
+        {
+            let store=RedbKvStore::open(&journal,&StoreLogConfig::default()).unwrap();
+            prepare_copy_linux(&store,"job_fixture",&source,&destination,OsStr::new("final"),"local-proof").unwrap();
+            let mut checks=0;
+            let result=continue_copy_linux(&store,"job_fixture",&mut source,&destination,OsStr::new("final"),"local-proof",||{checks+=1; checks>=5}).unwrap();
+            assert!(matches!(result,CopyJobOutcome::Paused));
+            assert!(!d.path().join("destination/final").exists());
+            let staged=fs::read(d.path().join("destination/.prime-files-resume-job_fixture/part")).unwrap();
+            assert!(!staged.is_empty() && staged.len()<bytes.len());
+            assert_eq!(staged,&bytes[..staged.len()]);
+            assert!(prepare_copy_linux(&store,"job_fixture",&source,&destination,OsStr::new("final"),"local-proof").is_err());
+        }
+        let store=RedbKvStore::open(&journal,&StoreLogConfig::default()).unwrap();
+        assert!(continue_copy_linux(&store,"job_fixture",&mut source,&destination,OsStr::new("wrong"),"local-proof",||false).is_err());
+        assert!(!d.path().join("destination/wrong").exists());
+        let target=d.path().join("destination/final");
+        fs::write(&target,b"existing").unwrap();
+        assert!(continue_copy_linux(&store,"job_fixture",&mut source,&destination,OsStr::new("final"),"local-proof",||false).is_err());
+        assert_eq!(fs::read(&target).unwrap(),b"existing");
+        fs::remove_file(&target).unwrap();
+        assert!(matches!(continue_copy_linux(&store,"job_fixture",&mut source,&destination,OsStr::new("final"),"local-proof",||false).unwrap(),CopyJobOutcome::Published));
+        assert_eq!(fs::read(&target).unwrap(),bytes);
+        assert_eq!(fs::metadata(&target).unwrap().permissions().mode()&0o777,0o640);
+        assert_eq!(fs::read(&source_path).unwrap(),bytes);
+        assert!(!d.path().join("destination/.prime-files-resume-job_fixture").exists());
+        assert!(ResumeBinding::recover(&store,"job_fixture").unwrap().is_none());
     }
 
     #[test]
