@@ -1082,7 +1082,7 @@ impl WelcomePage {
             .py(px(12.0))
             .border_t_1()
             .border_color(rgb(theme::border()))
-            .bg(rgb(theme::toolbar_bg()))
+            .bg(gpui::rgba(theme::surface(theme::toolbar_bg(), theme::Surface::Chrome)))
             .child(
                 div()
                     .w_full()
@@ -1230,7 +1230,7 @@ impl Render for WelcomePage {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(rgb(theme::bg()))
+            .bg(gpui::rgba(theme::surface(theme::bg(), theme::Surface::Workspace)))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|page, event: &KeyDownEvent, _window, cx| page.record_quick_key(event, cx)))
             .child(self.step_bar(width >= NAMED_STEPS, narrow, pad, cx))
@@ -1256,7 +1256,7 @@ impl Render for WelcomePage {
                             .overflow_y_scroll()
                             .border_l_1()
                             .border_color(rgb(theme::border()))
-                            .bg(rgb(theme::toolbar_bg()))
+                            .bg(gpui::rgba(theme::surface(theme::toolbar_bg(), theme::Surface::Panel)))
                             .child(
                                 div()
                                     .w_full()
@@ -1379,7 +1379,7 @@ fn card_frame() -> Div {
         .w_full()
         .p(px(16.0))
         .rounded(px(12.0))
-        .bg(rgb(theme::bg_secondary()))
+        .bg(gpui::rgba(theme::surface(theme::bg_secondary(), theme::Surface::Panel)))
         .border_1()
         .border_color(rgb(theme::border()))
 }
