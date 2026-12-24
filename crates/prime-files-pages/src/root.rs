@@ -645,8 +645,13 @@ impl Render for RootView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(if theme::is_glass() { gpui::linear_gradient(135.0,gpui::linear_color_stop(rgb(0x25394E),0.0),gpui::linear_color_stop(rgb(0x17132A),1.0)) } else { rgb(theme::bg()).into() })
+            .bg(rgb(theme::bg()))
             .relative()
+            .when(theme::is_glass(),|root|root.child(
+                div().absolute().top_0().left_0().right_0().bottom_0().size_full().child(
+                    gpui::img("prime-glass/background.png").size_full().object_fit(gpui::ObjectFit::Cover)
+                ).child(div().absolute().top_0().left_0().right_0().bottom_0().bg(gpui::rgba(theme::glass_tint())))
+            ))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_account_action))
             .children(toolbar)

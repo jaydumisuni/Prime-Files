@@ -28,7 +28,7 @@ use crate::compact::{self, Edge, Reveal};
 
 /// Width the settings button and the three window buttons take at the end
 /// of the tab row when it is the title bar: 32 + 4 + 3 x 46.
-const TITLE_CONTROLS_WIDTH: f32 = 174.0;
+
 
 /// Content that a [`PaneGroup`] can host as a tab. Implemented by the views shown
 /// inside a tab (today only `ExplorerPane`).
@@ -1194,7 +1194,7 @@ impl<T: PaneItem> PaneGroup<T> {
             .pl(px(6.0))
             .pr(px(if title_bar { 0.0 } else { 6.0 }))
             .pt(px(if title_bar { 8.0 } else { 4.0 }))
-            .bg(rgb(theme::toolbar_bg()))
+            .bg(gpui::rgba(theme::surface(theme::toolbar_bg(),theme::Surface::Chrome)))
             // Out of compact mode's frame the row is part of it, as the
             // explorer's bars then are: no line under it.
             .when(!self.tabs_in_frame(), |this| this.border_b_1())
@@ -1264,6 +1264,10 @@ impl<T: PaneItem> PaneGroup<T> {
                     .flex_grow()
                     .h_full()
                     .window_control_area(WindowControlArea::Drag)
+                    .when(prime_files_ui::window::linux_client_chrome(window), |region| region
+                        .on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
+                            if e.click_count>1 {window.zoom_window();} else {window.start_window_move();}
+                        }))
                     .on_drop(cx.listener(move |this, drag: &TabDrag, window, cx| {
                         let Some((_from_id, from_window)) = dragged_source() else {
                             return;
@@ -1308,7 +1312,7 @@ impl<T: PaneItem> PaneGroup<T> {
                 // Room for them at the end of the row, then the buttons
                 // themselves, pinned to the top right corner.
                 this.relative()
-                    .child(div().flex_shrink_0().w(px(TITLE_CONTROLS_WIDTH)))
+                    .child(div().flex_shrink_0().w(prime_files_ui::components::layout::unified_toolbar::title_controls_width(window)))
                     .child(
                         div()
                             .absolute()
@@ -1600,7 +1604,7 @@ impl<T: PaneItem> PaneGroup<T> {
             .text_sm()
             .cursor_pointer()
             .when(is_active, |this| {
-                this.bg(rgb(theme::bg()))
+                this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Raised)))
                     .text_color(rgb(theme::fg()))
                     .border_1()
                     .border_b_0()

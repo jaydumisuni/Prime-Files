@@ -163,7 +163,7 @@ fn render_header_row(
         .w(px(table_width))
         .h(px(HEADER_HEIGHT))
         .pr(px(24.0))
-        .bg(rgb(theme::bg()))
+        .bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Chrome)))
         .border_b_1()
         .border_color(rgb(theme::border()))
         // A press on the headings sorts or resizes; it is not empty space

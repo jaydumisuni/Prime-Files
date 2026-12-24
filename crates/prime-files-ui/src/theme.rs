@@ -25,6 +25,28 @@ pub mod theme {
         DARK.load(Ordering::Relaxed)
     }
 
+    /// Semantic glass layers. One shared blade artwork underlays the window;
+    /// these surfaces give panels depth without obscuring that artwork.
+    #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+    pub enum Surface { Workspace, Panel, Chrome, Raised }
+
+    /// Packed RRGGBBAA paint color (other themes remain exactly opaque).
+    pub fn surface_rgba(color:u32,glass:bool,layer:Surface)->u32 {
+        let alpha=if !glass {255} else {match layer {
+            Surface::Workspace=>0x16, Surface::Panel=>0x70,
+            Surface::Chrome=>0x96, Surface::Raised=>0xC4,
+        }};
+        ((color&0xFFFFFF)<<8)|alpha
+    }
+    pub fn surface(color:u32,layer:Surface)->u32 {
+        surface_rgba(color,is_glass(),layer)
+    }
+    /// Optional subtle custom-accent tint above the same Prime blade geometry.
+    pub fn glass_tint()->u32 {
+        if !is_glass(){return 0;}
+        picked_accent().map_or(0,|base|(base<<8)|0x24)
+    }
+
     /// The font holding the system's icon glyphs (caption buttons, player).
     /// Segoe Fluent Icons ships only with Windows 11; Windows 10 has the same
     /// code points in Segoe MDL2 Assets, and naming a font that is not
@@ -368,4 +390,19 @@ pub mod theme {
     /// ships 5%, which is invisible against this theme's white surfaces and
     /// leaves confirmations looking like floating panels rather than modals.
     pub const MODAL_SCRIM_ALPHA: f32 = 0.40;
+}
+
+#[cfg(test)]
+mod glass_surface_tests {
+    use super::theme::*;
+    #[test]
+    fn glass_uses_layered_translucent_workspace_without_changing_other_themes() {
+        assert_eq!(surface_rgba(0x123456, false, Surface::Workspace), 0x123456FF);
+        assert_eq!(surface_rgba(0x123456, false, Surface::Chrome), 0x123456FF);
+        assert_eq!(surface_rgba(0x123456, true, Surface::Workspace) >> 8, 0x123456);
+        let workspace=surface_rgba(0x123456,true,Surface::Workspace)&255;
+        let pane=surface_rgba(0x123456,true,Surface::Panel)&255;
+        let chrome=surface_rgba(0x123456,true,Surface::Chrome)&255;
+        assert!(workspace < pane && pane <= chrome && chrome < 255);
+    }
 }

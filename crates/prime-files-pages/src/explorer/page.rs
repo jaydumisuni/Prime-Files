@@ -2249,7 +2249,7 @@ impl Render for ExplorerPage {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::bg()))
+            .bg(gpui::rgba(if theme::is_glass() {0} else {((theme::bg()&0xFFFFFF)<<8)|255}))
             .key_context(PANES_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &SplitVertical, window, cx| {

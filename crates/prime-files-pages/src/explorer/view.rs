@@ -120,7 +120,7 @@ pub fn render(
         .size_full()
         .flex()
         .flex_col()
-        .bg(if theme::is_glass() { linear_gradient(135.0,linear_color_stop(rgb(0x20344B),0.0),linear_color_stop(rgb(0x142438),1.0)) } else { rgb(theme::bg()).into() })
+        .bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Workspace)))
         .relative()
         .track_focus(&page.focus_handle)
         .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -744,7 +744,7 @@ fn render_body(
         .flex_1()
         .min_h(px(0.0))
         .min_w(px(0.0))
-        .child(body.bg(rgb(theme::bg())).overflow_hidden())
+        .child(body.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Workspace))).overflow_hidden())
         .children(frame_corners());
     let middle = div()
         .flex()
@@ -755,7 +755,7 @@ fn render_body(
         .child(card)
         .children(right_of_card.into_iter().rev());
     root.p(px(frame))
-        .bg(rgb(theme::toolbar_bg()))
+        .bg(gpui::rgba(theme::surface(theme::toolbar_bg(),theme::Surface::Chrome)))
         .children(above_card)
         .child(middle)
         .children(below_card)
@@ -821,7 +821,7 @@ fn frame_bar(slid: Div, edge: Edge, amount: f32) -> Div {
     };
     slid.absolute()
         .occlude()
-        .bg(rgb(theme::toolbar_bg()))
+        .bg(gpui::rgba(theme::surface(theme::toolbar_bg(),theme::Surface::Chrome)))
         .when(amount > 0.0, |this| this.child(line))
 }
 
@@ -832,7 +832,7 @@ fn side_panel(slid: Div, amount: f32) -> Div {
         .occlude()
         .top_0()
         .bottom_0()
-        .bg(rgb(theme::bg()))
+        .bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Panel)))
         .border_color(rgb(theme::border()))
         .when(amount > 0.0, |this| this.shadow_lg())
 }

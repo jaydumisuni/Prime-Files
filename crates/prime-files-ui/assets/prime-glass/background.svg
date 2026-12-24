@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+<defs>
+<linearGradient id="base" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#263c54"/><stop offset=".46" stop-color="#142438"/><stop offset="1" stop-color="#201e39"/></linearGradient>
+<radialGradient id="cyan" cx=".12" cy=".72" r=".85"><stop stop-color="#29698a" stop-opacity=".5"/><stop offset="1" stop-color="#132037" stop-opacity="0"/></radialGradient>
+<radialGradient id="violet" cx=".88" cy=".13" r=".8"><stop stop-color="#5940a0" stop-opacity=".45"/><stop offset="1" stop-color="#17132a" stop-opacity="0"/></radialGradient>
+<linearGradient id="bladeC" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#85e2f4" stop-opacity=".22"/><stop offset=".45" stop-color="#6699c5" stop-opacity=".075"/><stop offset="1" stop-color="#a3d8ff" stop-opacity=".025"/></linearGradient>
+<linearGradient id="bladeV" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a2d5fb" stop-opacity=".10"/><stop offset=".65" stop-color="#b67ed8" stop-opacity=".12"/><stop offset="1" stop-color="#8b68db" stop-opacity=".24"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#a3d8ff" stop-opacity=".40"/><stop offset=".5" stop-color="#5080ac" stop-opacity=".03"/><stop offset="1" stop-color="#9665c5" stop-opacity=".12"/></linearGradient>
+</defs>
+<path fill="url(#base)" d="M0 0H1600V1000H0Z"/><path fill="url(#cyan)" d="M0 0H1600V1000H0Z"/><path fill="url(#violet)" d="M0 0H1600V1000H0Z"/>
+<path d="M-110 -70H1075L640 470L-150 720Z" fill="#a8d2ff" fill-opacity=".055"/>
+<path d="M-190 1080L-70 750 1040 150 390 1100Z" fill="url(#bladeC)"/>
+<path d="M-70 750 1040 150 390 1100" fill="none" stroke="url(#rim)" stroke-width="1.4"/>
+<path d="M-100 960L515 580 755 1100Z" fill="#91c9eb" fill-opacity=".055"/>
+<path d="M1620 -80L1330 535 1670 1090H1760Z" fill="url(#bladeV)"/>
+<path d="M1620 -80L1330 535 1670 1090" stroke="#b67ed8" stroke-opacity=".19" stroke-width="1.2" fill="none"/>
+<path d="M1680 -90L995 85 1200 365 1450 490Z" fill="#c1a0ed" fill-opacity=".055"/>
+<path d="M16 1 H1584" stroke="#dbf0ff" stroke-opacity=".20" stroke-width="1"/>
+</svg>

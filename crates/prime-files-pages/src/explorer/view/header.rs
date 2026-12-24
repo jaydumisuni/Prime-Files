@@ -198,7 +198,7 @@ pub fn render(
 
     let framed = page.framed.header;
     div()
-        .when(!framed, |this| this.bg(rgb(theme::bg())).border_b_1())
+        .when(!framed, |this| this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Chrome))).border_b_1())
         .border_color(rgb(theme::border()))
         .flex()
         .items_center()
@@ -829,7 +829,7 @@ pub fn render_command_bar(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane
         ("cmd-properties", "icons/info.svg", t!("Propriedades"), Action::Properties, true),
     ];
     div()
-        .when(!framed, |this| this.bg(rgb(theme::bg())).border_b_1())
+        .when(!framed, |this| this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Chrome))).border_b_1())
         .border_color(rgb(theme::border()))
         .flex()
         .items_center()

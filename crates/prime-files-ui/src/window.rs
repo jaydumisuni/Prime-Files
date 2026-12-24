@@ -17,6 +17,9 @@ pub fn unified_window_options(
     };
 
     traffic_lights.apply(&mut options);
+    #[cfg(target_os="linux")]
+    { options.window_decorations=Some(gpui::WindowDecorations::Client); }
+
     // The name Windows shows on the taskbar, in Alt+Tab and Task Manager.
     if let Some(titlebar) = options.titlebar.as_mut() {
         titlebar.title = Some(APP_NAME.into());
@@ -26,3 +29,8 @@ pub fn unified_window_options(
 
 /// The product's name, as people see it.
 pub const APP_NAME: &str = "Prime Files";
+
+/// Actual compositor negotiation; server fallback does not get duplicate chrome.
+pub fn linux_client_chrome(window:&gpui::Window)->bool {
+    cfg!(target_os="linux") && matches!(window.window_decorations(),gpui::Decorations::Client{..})
+}

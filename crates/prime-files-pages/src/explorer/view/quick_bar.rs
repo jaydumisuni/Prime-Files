@@ -109,7 +109,7 @@ pub fn render(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .when(!framed, |this| this.bg(rgb(theme::footer_bg())).border_t_1())
+        .when(!framed, |this| this.bg(gpui::rgba(theme::surface(theme::footer_bg(),theme::Surface::Chrome))).border_t_1())
         .border_color(rgb(theme::border()))
         .child(
             // The field: a search glyph, the text, and the switch between

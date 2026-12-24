@@ -86,7 +86,7 @@ pub fn footer<V: gpui::Render>(
         .items_center()
         .justify_between()
         .px(px(12.0))
-        .bg(rgb(theme::footer_bg()))
+        .bg(gpui::rgba(theme::surface(theme::footer_bg(),theme::Surface::Chrome)))
         .border_t_1()
         .border_color(rgb(theme::border()))
         .child(

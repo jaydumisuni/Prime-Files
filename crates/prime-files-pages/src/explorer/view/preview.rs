@@ -681,7 +681,7 @@ pub fn render(
         .size_full()
         .flex()
         .flex_col()
-        .when(!page.framed.preview, |this| this.bg(rgb(theme::bg())))
+        .when(!page.framed.preview, |this| this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Panel))))
         // The wheel button anywhere no item (or drag of a zoomed picture)
         // took it: what is on the preview, in a tab of its own.
         .on_mouse_down(

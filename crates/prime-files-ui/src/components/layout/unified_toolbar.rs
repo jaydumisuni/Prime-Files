@@ -25,7 +25,11 @@ pub fn unified_toolbar<V: Render>(
         .id("unified-toolbar-drag-region")
         .flex_1()
         .h_full()
-        .window_control_area(WindowControlArea::Drag);
+        .window_control_area(WindowControlArea::Drag)
+        .when(crate::window::linux_client_chrome(window),|region|region
+            .on_mouse_down(gpui::MouseButton::Left,|e,window,_|{
+                if e.click_count>1 {window.zoom_window();} else {window.start_window_move();}
+            }));
 
     div()
         .id("unified-toolbar")
@@ -36,7 +40,7 @@ pub fn unified_toolbar<V: Render>(
         .items_center()
         .justify_between()
         .pl(px(16.0))
-        .bg(rgb(theme::bg()))
+        .bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Chrome)))
         .border_b_1()
         .border_color(rgb(theme::border()))
         .child(drag_region)
@@ -48,6 +52,9 @@ pub fn unified_toolbar<V: Render>(
 /// when the explorer has one pane, at the end of its tab row, which then is
 /// the title bar, as in the Explorer of Windows 11.
 pub fn title_bar_controls(window: &Window) -> impl IntoElement + use<> {
+    let linux_client=crate::window::linux_client_chrome(window);
+    let controls=window.window_controls();
+    let maximized=window.is_maximized();
     let account_button = Button::new(ACCOUNT_BUTTON_ID)
         .icon(
             Icon::new(IconName::Settings)
@@ -69,11 +76,39 @@ pub fn title_bar_controls(window: &Window) -> impl IntoElement + use<> {
         .flex_row()
         .items_center()
         .gap_1()
-        .when(!cfg!(target_os = "windows"), |controls| controls.pr(px(16.0)))
+        .when(!cfg!(target_os = "windows") && !linux_client, |controls| controls.pr(px(16.0)))
+        .when(linux_client,|controls|controls.pr(px(6.0)))
         .child(account_button)
         .when(cfg!(target_os = "windows"), |controls| {
-            controls.child(windows_caption_buttons(window.is_maximized()))
+            controls.child(windows_caption_buttons(maximized))
         })
+        .when(linux_client,|row|row.child(linux_caption_buttons(maximized,controls)))
+}
+
+/// Match the tab strip reservation to actual platform controls.
+pub fn title_controls_width(window:&Window)->Pixels {
+    if cfg!(target_os="windows"){px(174.)}
+    else if crate::window::linux_client_chrome(window){px(146.)}
+    else {px(46.)}
+}
+
+fn linux_caption_buttons(maximized:bool,controls:gpui::WindowControls)->impl IntoElement {
+    let button=|id:&'static str,icon:IconName|{
+        div().id(id).w(px(34.)).h_full().flex().items_center().justify_center()
+            .rounded(px(6.)).cursor_pointer().text_color(rgb(theme::fg_secondary()))
+            .hover(move|s| if id=="prime-caption-close" {
+                s.bg(rgb(CAPTION_CLOSE_HOVER)).text_color(rgb(0xFFFFFF))
+            } else {s.bg(rgb(theme::toolbar_hover())).text_color(rgb(theme::fg()))})
+            .child(Icon::new(icon).size_4())
+    };
+    div().flex().items_center().h_full()
+        .when(controls.minimize,|row|row.child(button("prime-caption-minimize",IconName::WindowMinimize)
+            .on_click(|_,w,_|w.minimize_window())))
+        .when(controls.maximize,|row|row.child(button("prime-caption-maximize",
+            if maximized{IconName::WindowRestore}else{IconName::WindowMaximize})
+            .on_click(|_,w,_|w.zoom_window())))
+        .child(button("prime-caption-close",IconName::WindowClose)
+            .on_click(|_,w,_|w.remove_window()))
 }
 
 const CAPTION_BUTTON_WIDTH: Pixels = px(46.0);

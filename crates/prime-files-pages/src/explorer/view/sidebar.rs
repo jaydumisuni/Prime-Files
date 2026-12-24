@@ -148,7 +148,7 @@ pub fn render(
         return div()
             .id("sidebar")
             .size_full()
-            .when(!page.framed.sidebar, |this| this.bg(rgb(theme::bg())))
+            .when(!page.framed.sidebar, |this| this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Panel))))
             .py(px(BAND_PADDING))
             .flex()
             .overflow_x_scroll()
@@ -162,7 +162,7 @@ pub fn render(
     div()
         .relative()
         .size_full()
-        .when(!page.framed.sidebar, |this| this.bg(rgb(theme::bg())))
+        .when(!page.framed.sidebar, |this| this.bg(gpui::rgba(theme::surface(theme::bg(),theme::Surface::Panel))))
         .child(
             div()
                 .id("sidebar")
