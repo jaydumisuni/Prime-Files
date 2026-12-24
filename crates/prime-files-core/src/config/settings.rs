@@ -138,6 +138,8 @@ pub struct Ui {
     pub date_format: DateFormat,
     /// Whether dotfiles are shown in listings.
     pub show_hidden: bool,
+    /// Display real filename extensions in listings (operations always retain the full name).
+    pub show_extensions: bool,
     /// Identifier of the icon pack used to render entries.
     pub icon_pack: String,
     /// Most lines a name takes under an icon in the icons view, the last
@@ -190,6 +192,7 @@ impl Default for Ui {
             default_sort_descending: false,
             date_format: DateFormat::Date,
             show_hidden: false,
+            show_extensions: true,
             icon_pack: "default".to_string(),
             name_lines: 0,
             scroll_smoothness: 50,
@@ -1601,6 +1604,9 @@ fn read_ui(table: &toml::Table, ui: &mut Ui, diagnostics: &mut Vec<Diagnostic>) 
             ))),
         }
     }
+    if let Some(value) = table.get("show_extensions") {
+        match value.as_bool() { Some(flag)=>ui.show_extensions=flag, None=>diagnostics.push(Diagnostic::warn(format!("invalid ui.show_extensions {value}; using {}",ui.show_extensions))), }
+    }
     if let Some(value) = table.get("icon_pack") {
         match value.as_str() {
             Some(pack) if !pack.trim().is_empty() => ui.icon_pack = pack.to_string(),
@@ -1744,6 +1750,7 @@ fn read_ui(table: &toml::Table, ui: &mut Ui, diagnostics: &mut Vec<Diagnostic>) 
             "default_sort_descending",
             "date_format",
             "show_hidden",
+            "show_extensions",
             "icon_pack",
             "name_lines",
             "scroll_smoothness",

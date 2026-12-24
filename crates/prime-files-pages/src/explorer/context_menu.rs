@@ -85,10 +85,13 @@ enum Command {
     ColumnCreated,
     PasteResumable,
     ResumeCopy,
+    ToggleExtensions,
+    TogglePreview,
+    OpenTerminalHere,
 }
 
 impl Command {
-    const ALL: [Command; 68] = [
+    const ALL: [Command; 71] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -157,6 +160,9 @@ impl Command {
         Command::ColumnCreated,
         Command::PasteResumable,
         Command::ResumeCopy,
+        Command::ToggleExtensions,
+        Command::TogglePreview,
+        Command::OpenTerminalHere,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -273,6 +279,7 @@ pub(crate) enum MenuPurpose {
     Columns(Option<usize>),
     /// The funnel's kinds.
     Filter,
+    Toolbar,
     /// A tag in the sidebar.
     Tag(u32),
     /// A network place added by hand.
@@ -576,6 +583,11 @@ impl ExplorerPane {
             MenuPurpose::Listing { target: Target::Items(paths), .. } => {
                 let menu = menu_config();
                 let mut before = vec![Entry::command(Command::PrimeDrop as u32, "Send via Prime Drop").with_icon("icons/folder-plus.svg")];
+                #[cfg(target_os="linux")]
+                if paths.len()==1 && self.filtered_entries.iter().any(|entry|entry.kind=="dir"&&entry.path==paths[0]) {
+                    before.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
+                }
+
                 let mut after = Vec::new();
                 let mut windows = false;
                 for id in &menu.items {
@@ -733,6 +745,7 @@ impl ExplorerPane {
                     ),
                     MenuPurpose::Columns(_)
                     | MenuPurpose::Filter
+                    | MenuPurpose::Toolbar
                     | MenuPurpose::Tag(_)
                     | MenuPurpose::NetworkPlace(_)
                     | MenuPurpose::Bookmark { .. }
@@ -870,7 +883,18 @@ impl ExplorerPane {
     // What an entry does, by what the menu was opened for.
     fn apply_choice(&mut self, purpose: MenuPurpose, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match purpose {
-            MenuPurpose::Listing { .. } => self.apply_menu_choice(choice, window, cx),
+            MenuPurpose::Listing { target, one_folder, .. } => {
+                #[cfg(target_os="linux")]
+                if matches!(choice,Choice::Own(id) if Command::from_id(id)==Some(Command::OpenTerminalHere)) {
+                    let folder=match &target{Target::Background(path)=>Some(path.clone()),Target::Items(paths) if one_folder&&paths.len()==1=>paths.first().cloned(),_=>None};
+                    if let Some(path)=folder{self.open_native_terminal(path,cx);}return;
+                }
+                if matches!(choice,Choice::Own(id) if Command::from_id(id)==Some(Command::CopyPath)) {
+                    if let Target::Background(path)=target {self.copy_as_text(vec![path],cx);return;}
+                }
+                self.apply_menu_choice(choice, window, cx);
+            },
+            MenuPurpose::Toolbar => {if let Choice::Own(id)=choice {if let Some(command)=Command::from_id(id){self.run_command(command,window,cx);}}}
             MenuPurpose::Preview { target, folder, .. } => self.apply_preview_choice(target, folder, choice, window, cx),
             MenuPurpose::Place(place) => {
                 match choice {
@@ -1276,6 +1300,28 @@ impl ExplorerPane {
 
     /// The bottom bar's filter menu: one entry per kind, the current one
     /// ticked; picking one shows only that kind.
+    pub(crate) fn open_toolbar_menu(&mut self,sort:bool,window:&mut Window,cx:&mut Context<Self>) {
+        let Some(hwnd)=menu_window_handle(window) else{return};
+        let own=if sort {
+            vec![Entry::radio(Command::SortName as u32,t!("Nome"),self.sort_key==SortKey::Name),
+                Entry::radio(Command::SortType as u32,t!("Tipo"),self.sort_key==SortKey::Type),
+                Entry::radio(Command::SortSize as u32,t!("Tamanho"),self.sort_key==SortKey::Size),
+                Entry::radio(Command::SortModified as u32,t!("Data de modificação"),self.sort_key==SortKey::Modified),
+                Entry::radio(Command::SortCreated as u32,t!("Data de criação"),self.sort_key==SortKey::Created),
+                Entry::Separator,Entry::radio(Command::SortAscending as u32,t!("Crescente"),self.sort_asc),
+                Entry::radio(Command::SortDescending as u32,t!("Decrescente"),!self.sort_asc)]
+        }else{
+            vec![Entry::radio(Command::ViewGrid as u32,t!("Ícones"),self.view_mode==ViewMode::Grid),
+                Entry::radio(Command::ViewCompact as u32,t!("Lista"),self.view_mode==ViewMode::Compact),
+                Entry::radio(Command::ViewList as u32,t!("Detalhes"),self.view_mode==ViewMode::List),
+                Entry::radio(Command::ViewTree as u32,t!("Árvore"),self.view_mode==ViewMode::Tree),
+                Entry::Separator,Entry::check(Command::ToggleHidden as u32,t!("Itens ocultos"),self.show_hidden),
+                Entry::check(Command::ToggleExtensions as u32,"File name extensions",self.show_extensions),
+                Entry::check(Command::TogglePreview as u32,"Preview pane",self.preview_visible)]
+        };
+        self.show_menu_with(MenuPurpose::Toolbar,Vec::new(),own,false,hwnd,window,cx);
+    }
+
     pub(crate) fn open_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use super::filter::KindFilter;
         let Some(hwnd) = menu_window_handle(window) else {
@@ -1441,6 +1487,11 @@ impl ExplorerPane {
             })
             .with_icon("icons/external-link.svg"),
         ];
+        #[cfg(target_os="linux")]
+        if std::path::Path::new(&self.cwd).is_absolute() {
+            entries.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
+            entries.push(Entry::command(Command::CopyPath as u32,t!("Copiar como caminho")).with_icon("icons/link.svg"));
+        }
         #[cfg(target_os = "linux")]
         if self.copy_store.is_some() && std::path::Path::new(&self.cwd).is_absolute() {
             entries.push(Entry::Separator);
@@ -1579,6 +1630,12 @@ impl ExplorerPane {
                 let value = if self.show_hidden { "false" } else { "true" };
                 self.write_config("ui", "show_hidden", value.to_string(), cx);
             }
+            Command::ToggleExtensions => self.write_config("ui","show_extensions",(!self.show_extensions).to_string(),cx),
+            Command::OpenTerminalHere => {
+                #[cfg(target_os="linux")]
+                self.open_native_terminal(self.cwd.clone(),cx);
+            }
+            Command::TogglePreview => {self.preview_visible=!self.preview_visible;super::view::panels::remember_preview_shown(self.preview_visible,cx);cx.notify();},
             Command::PrimeDrop => crate::prime_drop::open(self.selected_paths().into_iter().map(std::path::PathBuf::from).collect(), window, cx),
             Command::ThemeGlass => self.write_config("theme", "mode", "\"glass\"".into(), cx),
             Command::ThemeDark => self.write_config("theme", "mode", "\"dark\"".into(), cx),

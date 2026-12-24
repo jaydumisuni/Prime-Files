@@ -15,6 +15,7 @@ expression: parsed
             default_sort_descending: false,
             date_format: Date,
             show_hidden: true,
+            show_extensions: true,
             icon_pack: "default",
             name_lines: 0,
             scroll_smoothness: 50,

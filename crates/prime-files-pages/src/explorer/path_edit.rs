@@ -35,6 +35,7 @@ impl ExplorerPane {
             let length = path.encode_utf16().count();
             state.replace_and_mark_text_in_range(Some(0..0), &path, Some(0..length), window, cx);
             state.unmark_text(window, cx);
+            #[cfg(not(target_os="linux"))]
             state.focus(window, cx);
         });
         let subscription = cx.subscribe_in(&input, window, |this, _input, event: &InputEvent, window, cx| {
@@ -46,8 +47,30 @@ impl ExplorerPane {
                 _ => {}
             }
         });
+        #[cfg(target_os="linux")]
+        let input_id = input.entity_id();
         self.path_edit = Some(PathEditState { input, _subscription: subscription });
         cx.notify();
+        // X11 does not reliably focus a brand-new input before GPUI has
+        // registered its rendered focus node. Focus only after one frame has
+        // mounted the editor, and only if this exact editor still exists.
+        #[cfg(target_os="linux")]
+        {
+            let pane = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                // GPUI's frame callbacks run outside paint; notify the entity
+                // rather than invoking request_animation_frame (render-only).
+                pane.update(cx,|_,cx|cx.notify()).log_err();
+                window.on_next_frame(move |window,cx| {
+                    pane.update(cx, |pane,cx| {
+                        if let Some(edit)=pane.path_edit.as_ref().filter(|e|e.input.entity_id()==input_id) {
+                            let input=edit.input.clone();
+                            input.update(cx,|state,cx|state.focus(window,cx));
+                        }
+                    }).log_err();
+                });
+            });
+        }
     }
 
     /// Closes the field without navigating.

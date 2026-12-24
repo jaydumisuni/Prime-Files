@@ -38,6 +38,7 @@ default_sort = "name"      # "name" | "modified" | "size" | "kind" | "created"
 default_sort_descending = false  # true = Z→A, maior/mais novo primeiro
 date_format = "date"       # "date" | "date_time" — 更新日時列が時刻も出す
 show_hidden = false
+show_extensions = true
 icon_pack = "default"
 
 [keybindings]

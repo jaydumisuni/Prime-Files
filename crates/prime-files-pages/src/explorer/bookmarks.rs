@@ -79,6 +79,9 @@ struct Stored {
     /// spelling, or `bookmarks-<id>`). Kept across runs: File Pilot's
     /// reviewers disliked that its folds came back open after a restart.
     folded: Vec<String>,
+    /// None means use OS defaults, Some(empty) is a deliberate empty shortcut set.
+    #[serde(default)]
+    shortcuts: Option<Vec<Bookmark>>,
 }
 
 #[derive(Default)]
@@ -126,6 +129,25 @@ impl Bookmarks {
             items: Vec::new(),
         });
         id
+    }
+
+    /// User-owned shortcut overlay; old profiles still receive current OS defaults.
+    pub(crate) fn shortcuts(defaults:&[Place],cx:&App)->Vec<Place> {
+        cx.try_global::<Self>().and_then(|b|b.stored.shortcuts.as_ref())
+            .map(|items|items.iter().map(|item|Place{pinned:true,..item.place()}).collect())
+            .unwrap_or_else(||defaults.to_vec())
+    }
+
+    pub(crate) fn change_shortcut(defaults:&[Place],place:&Place,remove:bool,cx:&mut App) {
+        let Some(path)=place.path.as_ref().filter(|path|!path.is_empty()&&!path.starts_with("::")) else {return};
+        let items=Self::shortcuts(defaults,cx);
+        let mut next:Vec<_>=items.into_iter().filter_map(|p| {
+            let path=p.path?;
+            Some(Bookmark{path,alias:Some(p.name)})
+        }).collect();
+        if remove {next.retain(|item|item.path!=*path);}
+        else if !next.iter().any(|item|item.path==*path) {next.push(Bookmark{path:path.clone(),alias:Some(place.name.clone())});}
+        Self::change(cx,move|b|b.stored.shortcuts=Some(next));
     }
 
     /// Every group, in the order shown.

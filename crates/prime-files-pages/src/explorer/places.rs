@@ -39,6 +39,8 @@ pub struct Places {
     /// This PC itself, for its localized name.
     pub this_pc: Option<Place>,
     pub drives: Vec<Place>,
+    #[cfg(target_os = "linux")]
+    pub(crate) volumes: Vec<super::machine_nav::Volume>,
     /// What This PC holds that is no folder on disk: phones and cameras
     /// plugged in by USB (MTP), media servers. Until 10/11/2026 they were
     /// left out, and a phone plugged in showed nowhere (a report on X).
@@ -294,10 +296,19 @@ impl ExplorerPane {
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let places = read.await;
             this.update(cx, |pane, cx| {
+                #[cfg(target_os="linux")]
+                let volumes_changed=pane.sidebar.places.as_ref().is_some_and(|old|old.drives!=places.drives);
                 pane.sidebar.places = Some(places);
                 pane.sidebar.loading = false;
                 pane.sidebar.loaded_at = Some(Instant::now());
+                #[cfg(target_os="linux")]
+                if volumes_changed && pane.cwd.eq_ignore_ascii_case(THIS_PC){pane.reload(cx);}
                 cx.notify();
+                #[cfg(target_os="linux")]
+                cx.spawn(async move |this:WeakEntity<Self>,cx| {
+                    cx.background_executor().timer(REFRESH_AFTER).await;
+                    this.update(cx,|pane,cx|{if pane.sidebar_visible{pane.refresh_places();cx.notify();}}).log_err();
+                }).detach();
             })
             .log_err();
         })
@@ -332,6 +343,29 @@ impl ExplorerPane {
             }
         })
         .detach();
+    }
+
+    #[cfg(target_os="linux")]
+    pub(crate) fn unmount_volume(&mut self, volume:super::machine_nav::Volume, cx:&mut Context<Self>) {
+        // Any current copy must settle first, even if the kernel would allow unmounting an idle destination.
+        if super::super::prime_drop::transfer_busy(cx) || prime_files_services::fs::ops::transfers::any_active() {
+            self.set_status(StatusLevel::Warning,"Wait for current transfers before ejecting.");
+            cx.notify();return;
+        }
+        if self.cwd==volume.mount || std::path::Path::new(&self.cwd).starts_with(&volume.mount) {
+            self.set_status(StatusLevel::Warning,"Open a different location before ejecting this volume.");
+            cx.notify();return;
+        }
+        let name=volume.name.clone();
+        let task=cx.background_spawn(async move {super::machine_nav::unmount(&volume)});
+        cx.spawn(async move|this:WeakEntity<Self>,cx| {
+            let result=task.await;
+            this.update(cx,|pane,cx| {
+                match result {Ok(())=>pane.set_status(StatusLevel::Info,format!("{name} unmounted")),
+                    Err(e)=>pane.set_status(StatusLevel::Error,format!("Could not unmount {name}: {e}"))}
+                pane.refresh_places();cx.notify();
+            }).log_err();
+        }).detach();
     }
 
     /// Opens or closes a tree node, reading its subfolders the first time.
@@ -699,10 +733,13 @@ mod platform {
             .filter(|place| place.path.is_none() && super::is_device(&place.parsing_name))
             .cloned()
             .collect();
-        let drives = in_this_pc
+        let mut drives: Vec<Place> = in_this_pc
             .into_iter()
             .filter(|place| place.path.as_deref().is_some_and(|path| path.ends_with(":\\")))
             .collect();
+        if let Ok(system_drive) = std::env::var("SystemDrive") {
+            drives.sort_by_key(|place| !place.path.as_deref().is_some_and(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(&system_drive)));
+        }
         let mut other = Vec::new();
         if let Some(network) = item(NETWORK).and_then(|item| place(&item)) {
             other.push(network);
@@ -822,11 +859,33 @@ mod platform {
     use super::{Place, Places};
 
     pub fn load() -> Places {
+        #[cfg(target_os="linux")]
+        {
+            let volumes = super::super::machine_nav::volumes();
+            let drives = volumes.iter().map(|v| Place{name:v.name.clone(), path:Some(v.mount.clone()), parsing_name:v.mount.clone(), pinned:false}).collect();
+            let mut quick_access = Vec::new();
+            let candidates = [
+                ("Desktop", dirs::desktop_dir()), ("Documents", dirs::document_dir()),
+                ("Downloads", dirs::download_dir()), ("Pictures", dirs::picture_dir()),
+                ("Screenshots", dirs::picture_dir().map(|p| p.join("Screenshots"))),
+                ("Videos", dirs::video_dir()),
+            ];
+            for (name,path) in candidates {
+                if let Some(path)=path.filter(|p| p.is_dir() && Some(p) != dirs::home_dir().as_ref()) {
+                    let path=path.to_string_lossy().into_owned();
+                    if !quick_access.iter().any(|p:&Place|p.path.as_deref()==Some(path.as_str())) {
+                        quick_access.push(Place{name:name.into(),path:Some(path.clone()),parsing_name:path,pinned:true});
+                    }
+                }
+            }
+            return Places{user_folders:quick_access.clone(),quick_access,drives,volumes,..Default::default()};
+        }
+        #[cfg(not(target_os="linux"))]
         Places::default()
     }
 
     pub fn this_pc() -> Vec<Place> {
-        Vec::new()
+        load().drives
     }
 
     pub fn network_children() -> Vec<Place> {

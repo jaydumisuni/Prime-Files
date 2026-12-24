@@ -340,6 +340,8 @@ pub fn render(
                         .mr(px(4.0))
                         .child(i18n::plural(entry_count, k!("{n} item"), k!("{n} itens"))),
                 )
+                .child(toolbar_menu_button("toolbar-sort","Sort",true,cx))
+                .child(toolbar_menu_button("toolbar-view","View",false,cx))
                 .child(tip(
                     "prime-drop-toolbar-tip", "Prime Drop".to_string(),
                     ListItem::new("prime-drop-toolbar").px(px(6.0)).py(px(3.0)).rounded(px(6.0))
@@ -349,7 +351,6 @@ pub fn render(
                         .child(img("prime-drop/on.png").w(px(21.0)).h(px(25.0))),
                 ))
                 .child(render_open_in(page, cx))
-                .child(render_view_mode_toggle(page, cx))
                 .child(tip(
                     "preview-toggle-tip",
                     t!("Mostrar ou esconder o visualizador").to_string(),
@@ -550,14 +551,18 @@ fn render_open_in(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane>) -> im
     use crate::explorer::commands::{OpenIn, has_windows_terminal};
     use prime_files_core::shortcuts::{Action, display};
     let open = page.open_in_menu;
+    #[cfg(not(target_os="linux"))]
     let mut items: Vec<(OpenIn, &'static str, &'static str, Option<String>)> = vec![
         (OpenIn::CommandPrompt, "icons/square-terminal.svg", t!("Prompt de Comando"), display(Action::OpenCommandPrompt)),
         (OpenIn::PowerShell, "icons/square-terminal.svg", "PowerShell", display(Action::OpenPowerShell)),
     ];
-    if has_windows_terminal() {
-        items.push((OpenIn::WindowsTerminal, "icons/app-terminal.svg", "Windows Terminal", None));
+    #[cfg(not(target_os="linux"))]
+    {
+        if has_windows_terminal(){items.push((OpenIn::WindowsTerminal,"icons/app-terminal.svg","Windows Terminal",None));}
+        items.push((OpenIn::FileExplorer,"icons/folder-open.svg",t!("Explorador do Windows"),display(Action::OpenFileExplorer)));
     }
-    items.push((OpenIn::FileExplorer, "icons/folder-open.svg", t!("Explorador do Windows"), display(Action::OpenFileExplorer)));
+    #[cfg(target_os="linux")]
+    let items:Vec<(OpenIn,&'static str,&'static str,Option<String>)>=vec![(OpenIn::NativeTerminal,"icons/square-terminal.svg","Open Terminal Here",None)];
     div()
         .relative()
         .flex_shrink_0()
@@ -637,6 +642,12 @@ fn render_open_in(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane>) -> im
         })
 }
 
+fn toolbar_menu_button(id:&'static str,label:&'static str,sort:bool,cx:&mut Context<ExplorerPane>)->impl IntoElement+use<> {
+    ListItem::new(id).px(px(6.)).py(px(4.)).rounded(px(6.)).on_click(cx.listener(move|page,_,window,cx|page.open_toolbar_menu(sort,window,cx)))
+        .child(div().flex().items_center().gap_1().text_xs().text_color(rgb(theme::fg())).child(label).child(Icon::new(IconName::ChevronDown).size_3()))
+}
+
+#[allow(dead_code)]
 fn render_view_mode_toggle(
     page: &mut ExplorerPane,
     cx: &mut Context<ExplorerPane>,

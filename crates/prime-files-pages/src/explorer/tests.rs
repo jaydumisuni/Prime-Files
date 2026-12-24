@@ -3901,6 +3901,7 @@ async fn every_sidebar_style_draws_and_the_tree_follows_the_folder(cx: &mut Test
         devices: Vec::new(),
         other: Vec::new(),
         user_folders: vec![folder(&dir.path().join("Projetos"))],
+        ..Default::default()
     };
 
     cx.update(|cx| super::bookmarks::Bookmarks::install(None, cx));
@@ -4060,6 +4061,7 @@ async fn the_sidebars_preview_lights_groups_and_opens_nothing(cx: &mut TestAppCo
             devices: Vec::new(),
             other: Vec::new(),
             user_folders: Vec::new(),
+            ..Default::default()
         });
         pane.cwd.clone()
     });

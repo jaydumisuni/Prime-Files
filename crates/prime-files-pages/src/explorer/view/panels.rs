@@ -62,7 +62,7 @@ impl Panel {
 
     fn default_size(self, column: bool) -> f32 {
         match (self, column) {
-            (Panel::Sidebar, true) => 240.0,
+            (Panel::Sidebar, true) => 276.0,
             (Panel::Sidebar, false) => 170.0,
             (Panel::Preview, true) => 340.0,
             (Panel::Preview, false) => 280.0,
@@ -125,7 +125,7 @@ thread_local! {
     static ARRANGEMENT: Cell<Arrangement> = const {
         Cell::new(Arrangement {
             sides: [DockSide::Left, DockSide::Right],
-            sizes: [[240.0, 170.0], [340.0, 280.0]],
+            sizes: [[276.0, 170.0], [340.0, 280.0]],
         })
     };
 }

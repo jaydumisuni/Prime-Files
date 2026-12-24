@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Window};
 use prime_files_core::shortcuts::Action;
 use prime_files_core::telemetry::LogErr;
 use prime_files_core::tf;
@@ -23,6 +23,8 @@ pub(crate) enum OpenIn {
     PowerShell,
     WindowsTerminal,
     FileExplorer,
+    #[cfg(target_os="linux")]
+    NativeTerminal,
 }
 
 impl ExplorerPane {
@@ -236,8 +238,31 @@ impl ExplorerPane {
         if cwd.is_absolute() && !super::network::is_server(&self.cwd) {
             cwd
         } else {
-            std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)
+            #[cfg(windows)]
+            {std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from("C:\\"), PathBuf::from)}
+            #[cfg(not(windows))]
+            {dirs::home_dir().unwrap_or_else(||PathBuf::from("/"))}
         }
+    }
+
+    #[cfg(target_os="linux")]
+    pub(crate) fn open_native_terminal(&mut self, path:String,cx:&mut Context<Self>) {
+        self.open_in_menu=false;
+        let task=cx.background_spawn(async move {
+            let directory=std::path::Path::new(&path);
+            if !directory.is_absolute() || !directory.is_dir(){return Err("Not a local folder".to_string());}
+            let emulator=std::fs::canonicalize("/usr/bin/x-terminal-emulator").ok()
+                .and_then(|p|p.file_name().map(|n|n.to_string_lossy().into_owned())).unwrap_or_default();
+            let plan=super::machine_nav::terminal_launch(directory,&emulator).ok_or("Invalid terminal directory".to_string())?;
+            std::process::Command::new(plan.program).args(plan.args).current_dir(plan.directory).spawn().map(drop).map_err(|e|e.to_string())
+        });
+        cx.spawn(async move|this,cx|{
+            let outcome=task.await;
+            this.update(cx,|pane,cx| {
+                if let Err(e)=outcome{pane.set_status(StatusLevel::Error,format!("Could not open terminal: {e}"));}
+                cx.notify();
+            }).log_err();
+        }).detach();
     }
 
     /// Opens the folder on screen in `program`, in a window of its own.
@@ -253,7 +278,10 @@ impl ExplorerPane {
                     folder.as_os_str().to_owned()
                 };
                 crate::reveal::leave_next_explorer_window();
-                std::process::Command::new("explorer.exe").arg(target).spawn().map(drop)
+                #[cfg(windows)]
+                {std::process::Command::new("explorer.exe").arg(target).spawn().map(drop)}
+                #[cfg(not(windows))]
+                {std::process::Command::new("xdg-open").arg(target).spawn().map(drop)}
             }
             OpenIn::CommandPrompt => console(std::process::Command::new("cmd.exe").arg("/K"), &folder),
             OpenIn::PowerShell => {
@@ -262,6 +290,9 @@ impl ExplorerPane {
                 console(&mut command, &folder)
             }
             OpenIn::WindowsTerminal => std::process::Command::new("wt.exe").arg("-d").arg(&folder).spawn().map(drop),
+            #[cfg(target_os="linux")]
+            OpenIn::NativeTerminal => {self.open_native_terminal(folder.to_string_lossy().into_owned(),cx); return;}
+
         };
         if let Err(error) = outcome {
             self.set_status(StatusLevel::Error, tf!("Não foi possível abrir o programa: {error}", error = error));

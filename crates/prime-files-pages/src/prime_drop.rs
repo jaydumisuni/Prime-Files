@@ -49,6 +49,11 @@ thread_local! {
     static RECEIVING: RefCell<Option<WindowHandle<ReceivingView>>> = const { RefCell::new(None) };
     static RECEIVED_POPUP: RefCell<Option<u64>> = const { RefCell::new(None) };
 }
+pub(crate) fn transfer_busy(_cx:&App)->bool {
+    PRESENTATION.with(|p| {let p=p.borrow();p.offer.is_some()
+        || p.sending.as_ref().is_some_and(|t|t.finished.is_none())
+        || p.receiving.as_ref().is_some_and(|t|t.finished.is_none())})
+}
 fn connected() -> bool { COMMANDS.with(|s| s.borrow().as_ref().is_some_and(|tx|!tx.is_closed())) }
 fn command(value:DropCommand) -> bool {
     COMMANDS.with(|s| s.borrow().as_ref().is_some_and(|tx|tx.try_send(value)))

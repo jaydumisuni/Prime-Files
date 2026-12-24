@@ -102,6 +102,7 @@ pub struct ExplorerPane {
     // Whether dotfiles are listed; driven by `ui.show_hidden` (config.md §5).
     /// Whether dotfiles are listed; driven by `ui.show_hidden`.
     pub show_hidden: bool,
+    pub(crate) show_extensions: bool,
     // Identifier of the active icon pack; driven by `ui.icon_pack`.
     /// Identifier of the active icon pack; driven by `ui.icon_pack`.
     pub icon_pack: String,
@@ -639,6 +640,7 @@ impl ExplorerPane {
             group_by: Default::default(),
             group_runs: Vec::new(),
             show_hidden: false,
+            show_extensions: true,
             icon_pack: "default".to_string(),
             name_lines: 0,
             scroll_smoothness: prime_files_core::config::Ui::default().scroll_smoothness,
@@ -1440,6 +1442,9 @@ impl ExplorerPane {
         if self.show_hidden != ui.show_hidden {
             self.show_hidden = ui.show_hidden;
             changed = true;
+        }
+        if self.show_extensions!=ui.show_extensions {
+            self.show_extensions=ui.show_extensions; self.name_layouts.clear(); self.rows_generation+=1; cx.notify();
         }
         if self.icon_pack != ui.icon_pack {
             self.icon_pack = ui.icon_pack.clone();

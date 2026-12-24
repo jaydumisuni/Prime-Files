@@ -82,13 +82,22 @@ fn drive_cards(page: &mut ExplorerPane, cx: &mut Context<ExplorerPane>) -> Optio
     let drives: Vec<_> = page
         .entries
         .iter()
-        .filter(|entry| crate::explorer::drives::drive_root(&entry.path).is_some())
+        .filter(|entry| {
+            #[cfg(target_os="linux")]
+            {page.sidebar.places.as_ref().is_some_and(|p|p.volumes.iter().any(|v|v.mount==entry.path))}
+            #[cfg(not(target_os="linux"))]
+            {crate::explorer::drives::drive_root(&entry.path).is_some()}
+        })
         .map(|entry| (entry.name.clone(), entry.path.clone()))
         .collect();
     if drives.is_empty() {
         return None;
     }
     let cards = drives.into_iter().enumerate().map(|(ix, (name, path))| {
+        #[cfg(target_os="linux")]
+        let space = page.sidebar.places.as_ref().and_then(|p|p.volumes.iter().find(|v|v.mount==path)).and_then(|v|v.space)
+            .map(|(free,total)|crate::explorer::drives::Space{free,total});
+        #[cfg(not(target_os="linux"))]
         let space = crate::explorer::drives::space(&path, cx);
         let icon = page.thumbnails.icon(&path, true, 32, cx);
         let opened = path.clone();

@@ -1088,6 +1088,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "show_extensions": {
+          "default": true,
+          "description": "Display real filename extensions in listings (operations always retain the full name).",
+          "type": "boolean"
+        },
         "show_hidden": {
           "default": false,
           "description": "Whether dotfiles are shown in listings.",
@@ -1299,6 +1304,7 @@
         "new_tab_path": "",
         "preview_autoplay": false,
         "scroll_smoothness": 50,
+        "show_extensions": true,
         "show_hidden": false,
         "tab_icons": false,
         "type_to_select": false,

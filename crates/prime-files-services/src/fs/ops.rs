@@ -130,6 +130,8 @@ pub mod transfers {
     }
 
     /// Whether there is a copy under way that [`cancel_all`] would stop.
+    pub fn any_active() -> bool { BATCHES.load(Ordering::SeqCst)>0 || RESUMABLES.load(Ordering::SeqCst)>0 || !active().is_empty() }
+
     pub fn can_cancel() -> bool {
         BATCHES.load(Ordering::SeqCst) > 0 && !active().is_empty()
     }

@@ -211,9 +211,10 @@ fn build_layout(
             GridRow::Tiles { first, end } => (*first..*end)
                 .filter_map(|ix| page.filtered_entries.get(ix))
                 .map(|entry| {
-                    let layout = name_layout(&mut page.name_layouts, &entry.name, window);
+                    let visible=crate::explorer::machine_nav::display_name(&entry.name,entry.kind=="dir",page.show_extensions);
+                    let layout = name_layout(&mut page.name_layouts, visible, window);
                     let mut lines = 0;
-                    wrap_layout(layout, &entry.name, name_width, |_| lines += 1);
+                    wrap_layout(layout, visible, name_width, |_| lines += 1);
                     limit_lines(lines.max(1), page.name_lines)
                 })
                 .max()
@@ -262,7 +263,8 @@ fn render_grid_item(
     cx: &mut Context<ExplorerPane>,
 ) -> AnyElement {
     let name_width = tile.width - 2.0 * TILE_PADDING - 2.0;
-    let name_lines = wrap_name(&mut page.name_layouts, &item.name, name_width, page.name_lines, window);
+    let visible=crate::explorer::machine_nav::display_name(&item.name,item.kind=="dir",page.show_extensions);
+    let name_lines = wrap_name(&mut page.name_layouts, visible, name_width, page.name_lines, window);
     let query = page.highlight_query();
 
     let rename_input = page

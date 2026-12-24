@@ -243,7 +243,7 @@ fn render_item(
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .child(crate::explorer::view::highlighted_name(&item.name, &highlight)),
+                        .child(crate::explorer::view::highlighted_name(crate::explorer::machine_nav::display_name(&item.name,item.kind=="dir",page.show_extensions), &highlight)),
                 )
                 .when_some(item.cloud_state(), |this, state| this.child(super::row::cloud_badge(state)))
                 .children(super::row::copy_progress(&item.path))

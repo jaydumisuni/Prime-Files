@@ -193,7 +193,10 @@ fn groups(
     let any_card = look.sections.iter().any(|section| Draw::of_section(&look, *section).cards);
     let gap = if any_card { 6.0 } else { 1.0 };
     let icon_px = ((ICON_SIZE * window.scale_factor()).round() as u32).max(16);
-    let places = page.sidebar.places.clone().unwrap_or_default();
+    #[allow(unused_mut)]
+    let mut places = page.sidebar.places.clone().unwrap_or_default();
+    #[cfg(target_os="linux")]
+    {places.quick_access=Bookmarks::shortcuts(&places.quick_access,cx);}
     if !super::panels::side(super::panels::Panel::Sidebar).is_column() {
         return render_band(page, &places, &look, icon_px, cover, cx);
     }
@@ -295,7 +298,19 @@ fn render_section(
     };
     match section {
         SidebarSection::QuickAccess => {
-            links(page, list, "quick-access", t!("Acesso rápido"), false, &quick_access(places, &own), first, cx)
+            let list=links(page, list, "quick-access", t!("Acesso rápido"), false, &quick_access(places, &own), first, cx);
+            if cfg!(target_os="linux") && !draw.icons_only {
+                list.child(div().id("quick-add-current").w_full().h(px(24.)).flex().items_center().gap_2().pl(px(10.)).rounded(px(4.))
+                    .cursor_pointer().text_xs().text_color(rgb(theme::fg_secondary()))
+                    .hover(|s|s.bg(rgb(theme::bg_hover())))
+                    .tooltip(|window,cx|gpui_component::tooltip::Tooltip::new("Add current folder to shortcuts").build(window,cx))
+                    .on_click(cx.listener(|page,_,_,cx|{
+                        if !std::path::Path::new(&page.cwd).is_absolute(){return;}
+                        let defaults=page.sidebar.places.as_ref().map(|p|p.quick_access.clone()).unwrap_or_default();
+                        let place=folder_place(&page.cwd,None);
+                        Bookmarks::change_shortcut(&defaults,&place,false,cx);cx.notify();
+                    })).child("+ Add shortcut"))
+            }else{list}
         }
         // Favorite files under a heading of their own, apart from the
         // folders (issue #24).
@@ -439,7 +454,7 @@ fn quick_access(places: &Places, own: &SidebarGroup) -> Vec<Place> {
 // or card stands for it.
 fn section_is_empty(section: SidebarSection, places: &Places, look: &SidebarLook, cx: &App) -> bool {
     match section {
-        SidebarSection::QuickAccess => quick_access(places, &look.group(section)).is_empty(),
+        SidebarSection::QuickAccess => cfg!(not(target_os="linux")) && quick_access(places, &look.group(section)).is_empty(),
         SidebarSection::Favorites => places.favorites.is_empty(),
         SidebarSection::UserFolders => places.user_folders.is_empty(),
         SidebarSection::Drives => {
@@ -1653,6 +1668,8 @@ fn row(
 ) -> Stateful<Div> {
     let RowSpec { prefix, depth, expandable, menu } = spec;
     let active = place_is_open(place, &page.cwd);
+    #[cfg(target_os="linux")]
+    let volume = page.sidebar.places.as_ref().and_then(|p|p.volumes.iter().find(|v|Some(v.mount.as_str())==place.path.as_deref())).cloned();
     let icon = page.sidebar.icons.icon_in(
         &place.parsing_name,
         // Places are folders, drives and shell locations, each with its own.
@@ -1671,14 +1688,28 @@ fn row(
             .text_color(rgb(theme::gray_500()))
             .into_any_element(),
     };
+    #[cfg(target_os="linux")]
+    let icon = {
+        let asset = if place.parsing_name==THIS_PC || volume.as_ref().is_some_and(|v|v.mount=="/") {Some("icons/prime-machine.svg")}
+            else if volume.is_some(){Some("icons/prime-volume.svg")}
+            else if prefix=="quick-access" {match place.name.as_str(){
+                "Desktop"=>Some("icons/prime-machine.svg"),"Documents"=>Some("icons/file-text.svg"),
+                "Downloads"=>Some("icons/folder-down.svg"),"Pictures"=>Some("icons/image.svg"),
+                "Screenshots"=>Some("icons/prime-screenshot.svg"),"Videos"=>Some("icons/prime-video.svg"),_=>None}}
+            else{None};
+        if let Some(asset)=asset {Icon::new(Icon::empty()).path(asset).size_4().flex_shrink_0().text_color(rgb(theme::fg_secondary())).into_any_element()}else{icon}
+    };
     let name = if is_drive(place) { drive_name(place, draw.drive_label) } else { place.name.clone() };
     let id = SharedString::from(format!("place-{prefix}-{depth}-{}", place.parsing_name));
     let opened = place.clone();
     let shown = place.clone();
-    let drive_space = match draw.drive_usage {
+    #[allow(unused_mut)]
+    let mut drive_space = match draw.drive_usage {
         DriveUsage::None => None,
         DriveUsage::Beside | DriveUsage::Below => place.path.as_deref().and_then(|path| crate::explorer::drives::space(path, cx)),
     };
+    #[cfg(target_os="linux")]
+    if draw.drive_usage!=DriveUsage::None {if let Some((free,total))=volume.as_ref().and_then(|v|v.space) {drive_space=Some(crate::explorer::drives::Space{free,total});}}
     let below = draw.drive_usage == DriveUsage::Below && drive_space.is_some();
     let dragged = SidebarDrag {
         place: Place { name: name.clone(), ..place.clone() },
@@ -1790,7 +1821,7 @@ fn row(
             None => parent.to_string_lossy().into_owned(),
         });
     let indent = if draw.tree { depth as f32 * CHEVRON_WIDTH } else { 0.0 };
-    base.pl(px(2.0 + indent))
+    let base=base.pl(px(2.0 + indent))
         .pr(px(8.0))
         .children(guides)
         .child(chevron)
@@ -1812,7 +1843,7 @@ fn row(
             this.child(
                 div()
                     .id(SharedString::from(format!("drive-space-{prefix}-{}", place.parsing_name)))
-                    .w(px(34.0))
+                    .w(px(28.0))
                     .flex_shrink_0()
                     .child(crate::explorer::view::listing::usage_bar(Some(space), 4.0))
                     .tooltip(move |window, cx| {
@@ -1862,7 +1893,17 @@ fn row(
                     .child(parent),
             )
         })
-        .when(place.pinned && draw.pins, |this| {
+        .when(cfg!(target_os="linux") && prefix=="quick-access", |this| {
+            let remove=place.clone();
+            this.child(div().id(SharedString::from(format!("shortcut-remove-{}",place.parsing_name))).w(px(18.)).h_full().flex().items_center().justify_center()
+                .flex_shrink_0().cursor_pointer().text_color(rgb(theme::fg_secondary()))
+                .tooltip(|window,cx|gpui_component::tooltip::Tooltip::new("Remove shortcut").build(window,cx))
+                .on_mouse_down(MouseButton::Left,cx.listener(move|page,_,_,cx|{
+                    cx.stop_propagation();let defaults=page.sidebar.places.as_ref().map(|p|p.quick_access.clone()).unwrap_or_default();
+                    Bookmarks::change_shortcut(&defaults,&remove,true,cx);cx.notify();
+                })).child("×"))
+        })
+        .when(place.pinned && draw.pins && !(cfg!(target_os="linux") && prefix=="quick-access"), |this| {
             this.child(
                 Icon::new(Icon::empty())
                     .path("icons/pin.svg")
@@ -1870,7 +1911,17 @@ fn row(
                     .flex_shrink_0()
                     .text_color(rgb(theme::gray_500())),
             )
-        })
+        });
+    #[cfg(target_os="linux")]
+    let base=base.when_some(volume.filter(|v|v.can_unmount()),|row,volume|{
+        row.child(div().id(SharedString::from(format!("eject-{}",volume.mount))).w(px(19.)).h_full().flex().items_center().justify_center()
+            .flex_shrink_0().cursor_pointer().text_color(rgb(theme::fg_secondary()))
+            .tooltip(|window,cx|gpui_component::tooltip::Tooltip::new("Safely unmount volume").build(window,cx))
+            .on_mouse_down(MouseButton::Left,cx.listener(move |page,_,_,cx|{
+                cx.stop_propagation();page.unmount_volume(volume.clone(),cx);
+            })).child(Icon::new(Icon::empty()).path("icons/prime-eject.svg").size_3p5()))
+    });
+    base
 }
 
 #[cfg(test)]

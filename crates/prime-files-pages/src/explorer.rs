@@ -34,6 +34,7 @@ mod pdf;
 pub(crate) mod picture;
 mod path_edit;
 pub(crate) mod places;
+pub(crate) mod machine_nav;
 mod preview;
 pub(crate) mod preview_listing;
 mod quick_search;

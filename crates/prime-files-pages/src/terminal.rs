@@ -382,7 +382,7 @@ impl TerminalView {
 
 fn start(directory: &Path, listener: Listener) -> Result<Session, String> {
     let options = tty::Options {
-        shell: Some(tty::Shell::new(shell_program(), vec!["-NoLogo".to_string()])),
+        shell: Some(tty::Shell::new(shell_program(), if cfg!(windows){vec!["-NoLogo".to_string()]}else{Vec::new()})),
         working_directory: Some(directory.to_path_buf()),
         drain_on_exit: true,
         ..Default::default()
@@ -400,6 +400,12 @@ fn start(directory: &Path, listener: Listener) -> Result<Session, String> {
 }
 
 // PowerShell 7 when installed, the PowerShell every Windows has otherwise.
+#[cfg(not(windows))]
+fn shell_program() -> String {
+    std::env::var("SHELL").ok().filter(|s|std::path::Path::new(s).is_absolute() && std::path::Path::new(s).is_file()).unwrap_or_else(||"/bin/sh".to_string())
+}
+
+#[cfg(windows)]
 fn shell_program() -> String {
     let found = std::env::var_os("PATH").is_some_and(|path| {
         std::env::split_paths(&path).any(|directory| directory.join("pwsh.exe").is_file())

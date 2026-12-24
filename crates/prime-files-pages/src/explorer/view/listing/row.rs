@@ -54,7 +54,8 @@ pub fn render(
     // Budget only the space the name actually gets: the column minus the
     // chevron gutter, icon and gaps that precede it (see `NAME_INDENT`).
     let max_chars = ((page.col_name_width - NAME_INDENT) / 7.0) as usize;
-    let display_name = truncate_middle(&item.name, max_chars.max(20));
+    let visible=crate::explorer::machine_nav::display_name(&item.name,item.kind=="dir",page.show_extensions);
+    let display_name = truncate_middle(visible, max_chars.max(20));
 
     let total_width = page.total_table_width();
     let item_for_preview = item.clone();
