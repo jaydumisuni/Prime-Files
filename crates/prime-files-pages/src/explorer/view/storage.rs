@@ -607,7 +607,7 @@ impl StorageView {
         match self.files.get(&folder) {
             Some(FilesOf::Loaded(files)) => {
                 let file = files.get(index as usize)?;
-                Some(format!("{}\\{}", scan.path(folder).trim_end_matches('\\'), file.name))
+                Some(scan.file_path(folder, &file.name))
             }
             _ => None,
         }
@@ -632,7 +632,7 @@ impl StorageView {
             Row::Top { index } => {
                 let file = scan.largest(self.filter.category).get(index as usize)?;
                 Some((
-                    format!("{}\\{}", scan.path(file.folder).trim_end_matches('\\'), file.name),
+                    scan.file_path(file.folder, &file.name),
                     Gone::File { folder: file.folder, name: file.name.clone(), size: file.size, allocated: file.allocated },
                 ))
             }
@@ -888,7 +888,7 @@ fn tab_button(id: &'static str, label: SharedString, active: bool) -> Stateful<D
 }
 
 fn segmented(choices: Vec<Stateful<Div>>) -> Div {
-    div().flex().p(px(2.0)).gap(px(2.0)).rounded(px(7.0)).bg(rgb(theme::gray_100())).children(choices)
+    div().flex().flex_shrink_0().p(px(2.0)).gap(px(2.0)).rounded(px(7.0)).bg(rgb(theme::gray_100())).children(choices)
 }
 
 // One choice of a filter.
@@ -1220,6 +1220,7 @@ impl StorageView {
             .flex()
             .items_center()
             .gap(px(2.0))
+            .flex_shrink_0()
             .p(px(2.0))
             .rounded(px(7.0))
             .bg(rgb(theme::gray_100()))
@@ -1262,6 +1263,7 @@ impl StorageView {
             div()
                 .flex()
                 .items_end()
+                .flex_wrap()
                 .gap(px(28.0))
                 .child(stat(human_bytes(root.allocated), t!("Em disco")))
                 .child(stat(human_bytes(root.size), t!("Tamanho")))
@@ -1321,6 +1323,7 @@ impl StorageView {
             div()
                 .flex()
                 .items_center()
+                .flex_wrap()
                 .gap(px(12.0))
                 .child(segmented(vec![
                     tab("storage-tab-folders", t!("Pastas"), Tab::Folders),
@@ -1380,11 +1383,11 @@ impl StorageView {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .overflow_hidden()
+                .flex_wrap()
                 .child(
                     div()
                         .w(px(220.0))
-                        .flex_shrink_0()
+                        .max_w(relative(1.0))
                         .h(px(28.0))
                         .px(px(8.0))
                         .flex()
@@ -1754,7 +1757,7 @@ impl StorageView {
                         let index = *rows.get(position)?;
                         let file = scan.largest(category).get(index)?;
                         let folder = scan.path(file.folder);
-                        let path = format!("{}\\{}", folder.trim_end_matches('\\'), file.name);
+                        let path = scan.file_path(file.folder, &file.name);
                         let picture = view.picture(&path, picture_size(), scale, cx);
                         let row = Row::Top { index: index as u32 };
                         let bin = view.bin(position, row, cx);

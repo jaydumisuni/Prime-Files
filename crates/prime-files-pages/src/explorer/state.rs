@@ -909,7 +909,7 @@ impl ExplorerPane {
             self.name_filter.clear();
             self.name_filter_input = None;
             self.set_everything(false, cx);
-            self.end_subfolder_search();
+            self.end_subfolder_search_with_preview(cx);
         }
         self.apply_filter();
         cx.notify();

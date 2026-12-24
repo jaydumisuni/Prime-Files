@@ -212,15 +212,20 @@ impl Scan {
             parts.push(self.name(at));
             at = folder.parent;
         }
-        let mut path = self.root.trim_end_matches(['\\', '/']).to_string();
+        let mut path = std::path::PathBuf::from(&self.root);
+        #[cfg(windows)]
+        if self.root.len() == 2 && self.root.ends_with(':') {
+            path = std::path::PathBuf::from(format!("{}\\", self.root));
+        }
         for part in parts.iter().rev() {
-            path.push('\\');
-            path.push_str(part);
+            path.push(part);
         }
-        if path.len() == 2 && path.ends_with(':') {
-            path.push('\\');
-        }
-        path
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The native path of a file whose parent is in this scan.
+    pub fn file_path(&self, folder: u32, name: &str) -> String {
+        std::path::Path::new(&self.path(folder)).join(name).to_string_lossy().into_owned()
     }
 
     /// The largest files of `category`, or of all.
@@ -1518,7 +1523,10 @@ mod tests {
         let deep_id = id_of(&scan, &deep);
         assert_eq!(scan.folders[deep_id as usize].size, 5000);
         assert_eq!(scan.folders[id_of(&scan, &big) as usize].size, 8000);
-        assert!(crate::explorer::same_path(&scan.path(deep_id), &deep.to_string_lossy()));
+        assert_eq!(std::path::Path::new(&scan.path(0)), root.path());
+        assert_eq!(std::path::Path::new(&scan.path(deep_id)), deep.as_path());
+        assert_eq!(std::path::Path::new(&scan.file_path(deep_id, "dois.bin")), deep.join("dois.bin"));
+        assert_eq!(std::fs::metadata(scan.file_path(deep_id, "dois.bin")).unwrap().len(), 5000);
         assert_eq!(scan.unread(), 0);
     }
 
@@ -1535,6 +1543,10 @@ mod tests {
         let top: Vec<(&str, u64)> = scan.top_files.iter().map(|file| (file.name.as_str(), file.size)).collect();
         assert_eq!(top, [("Filme.MP4", 9000), ("clipe.mp4", 1000), ("LEIAME", 7), ("nota.txt", 5)]);
         assert_eq!(scan.name(scan.top_files[0].folder), "videos");
+        for file in scan.largest(None) {
+            let path = scan.file_path(file.folder, &file.name);
+            assert_eq!(std::fs::metadata(path).unwrap().len(), file.size);
+        }
         let kinds: Vec<(&str, u64, u64)> =
             scan.kinds.iter().map(|kind| (kind.extension.as_str(), kind.files, kind.size)).collect();
         assert_eq!(kinds, [("mp4", 2, 10_000), ("", 1, 7), ("txt", 1, 5)]);

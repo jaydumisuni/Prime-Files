@@ -110,7 +110,7 @@ impl ExplorerPane {
         }
         if query.trim().is_empty() {
             if self.deep_search.is_some() {
-                self.end_subfolder_search();
+                self.end_subfolder_search_with_preview(cx);
                 cx.notify();
             }
             return;
@@ -213,7 +213,37 @@ impl ExplorerPane {
         self.update_item_sizes();
     }
 
+    /// Ends search in the current folder, releasing a clean preview that
+    /// belonged to a search hit no longer on screen. A preview entered from
+    /// a folder still visible here retains its independent Back history.
+    pub(crate) fn end_subfolder_search_with_preview(&mut self, cx: &mut Context<Self>) {
+        let owner = self.preview_back.first().or(self.preview_path.as_ref()).cloned();
+        let matches = |entry: &FileEntryDto, owner: &str| {
+            if cfg!(windows) {
+                super::same_path(&entry.path, owner)
+            } else {
+                entry.path == owner
+            }
+        };
+        let was_hit = self.deep_search.is_some() && owner.as_ref().is_some_and(|owner| {
+            self.filtered_entries.iter().any(|entry| matches(entry, owner))
+        });
+        self.end_subfolder_search();
+        if was_hit && !self.preview_dirty && !self.preview_saving
+            && owner.as_ref().is_some_and(|owner| {
+                !self.filtered_entries.iter().any(|entry| matches(entry, owner))
+            })
+        {
+            self.preview_follow = None;
+            self.clear_preview(cx);
+            self.preview_back.clear();
+            self.preview_listing_focused = false;
+            self.quick_look = false;
+        }
+    }
+
     /// Stops the subfolder search, if any, and shows the folder again.
+    /// Navigation uses this before its own listing/preview lifecycle.
     pub(crate) fn end_subfolder_search(&mut self) {
         self.hit_folders.clear();
         if self.deep_search.take().is_some() {

@@ -2242,7 +2242,7 @@ impl ExplorerPane {
         }
         if on {
             self.name_filter.clear();
-            self.end_subfolder_search();
+            self.end_subfolder_search_with_preview(cx);
             ensure(cx);
             // The global changes when the index arrives or the walk counts
             // more names: rerun or repaint.
@@ -2257,7 +2257,7 @@ impl ExplorerPane {
             if let Some(mode) = self.everything.take() {
                 mode.cancel.store(true, Ordering::Relaxed);
             }
-            self.end_subfolder_search();
+            self.end_subfolder_search_with_preview(cx);
         }
         cx.notify();
     }
@@ -2282,7 +2282,7 @@ impl ExplorerPane {
         if query.trim().is_empty() {
             mode.last = Some(key);
             mode.cancel.store(true, Ordering::Relaxed);
-            self.end_subfolder_search();
+            self.end_subfolder_search_with_preview(cx);
             return;
         }
         if index.is_none() && walking.is_none() {

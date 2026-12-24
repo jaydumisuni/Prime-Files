@@ -696,7 +696,7 @@ impl ExplorerPane {
                 self.name_filter.clear();
                 self.apply_filter();
             } else {
-                self.end_subfolder_search();
+                self.end_subfolder_search_with_preview(cx);
             }
         }
         self.focus_quick_input(None, window, cx);
@@ -726,7 +726,7 @@ impl ExplorerPane {
         if let Some(input) = &self.name_filter_input {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        self.end_subfolder_search();
+        self.end_subfolder_search_with_preview(cx);
         self.name_filter.clear();
         self.apply_filter();
         window.focus(&self.focus_handle);

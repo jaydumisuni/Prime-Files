@@ -4321,6 +4321,81 @@ async fn a_video_in_the_preview_goes_full_screen_and_back(cx: &mut TestAppContex
     assert_eq!(state(&mut cx), (false, true), "the window's own full screen was undone");
 }
 
+// Feed a completed real-file hit through the same lifecycle as the recursive
+// worker. The deterministic GPUI executor need not race an OS thread.
+fn set_recursive_hit(pane: &mut ExplorerPane, path: &std::path::Path, kind: &str) {
+    let (_sender, receiver) = async_channel::unbounded();
+    let run = super::quick_search::SearchRun::new(pane.cwd.clone());
+    pane.deep_search = Some(super::quick_search::DeepSearch::new(
+        "hit".into(), run, receiver, gpui::Task::ready(()),
+    ));
+    pane.begin_search_hits();
+    let mut hit = file(&path.file_name().unwrap().to_string_lossy(), kind, 1);
+    hit.path = path.to_string_lossy().into_owned();
+    pane.add_search_hits(vec![hit]);
+    pane.select_single(0);
+}
+
+#[gpui::test]
+async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("visible-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let nested = folder.join("nested-hit.txt");
+    std::fs::write(&nested, "real nested preview").unwrap();
+    let nested_text = nested.to_string_lossy().into_owned();
+    let window = open_pane_at(cx, dir.path());
+    cx.run_until_parked();
+
+    // A clean nested hit disappears from the restored root, as must its
+    // preview. A dirty or saving editor, however, retains its entity.
+    for (dirty, saving) in [(false, false), (true, false), (false, true)] {
+        window.update(cx, |pane, window, cx| {
+            pane.preview_dirty = false;
+            pane.preview_saving = false;
+            set_recursive_hit(pane, &nested, "file");
+            pane.open_preview(nested_text.clone(), window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        window.update(cx, |pane, _, cx| {
+            let editor = pane.preview_editor.clone().expect("real text editor loaded");
+            pane.preview_dirty = dirty;
+            pane.preview_saving = saving;
+            pane.search_subfolders(String::new(), cx);
+            assert!(pane.deep_search.is_none());
+            assert!(pane.search_results.is_none());
+            assert!(pane.selection.is_empty());
+            assert!(pane.active_path.is_none());
+            assert!(pane.filtered_entries.iter().any(|entry| entry.name == "visible-folder"));
+            if dirty || saving {
+                assert_eq!(pane.preview_path.as_deref(), Some(nested_text.as_str()));
+                assert_eq!(pane.preview_editor.as_ref().unwrap().entity_id(), editor.entity_id());
+                assert_eq!(pane.preview_dirty, dirty);
+                assert_eq!(pane.preview_saving, saving);
+            } else {
+                assert!(pane.preview_path.is_none());
+                assert!(pane.preview_editor.is_none());
+            }
+        }).unwrap();
+    }
+
+    // The visible folder owns its independent preview's Back history.
+    window.update(cx, |pane, window, cx| {
+        pane.preview_dirty = false;
+        pane.preview_saving = false;
+        set_recursive_hit(pane, &folder, "dir");
+        pane.open_preview(folder.to_string_lossy().into_owned(), window, cx);
+        pane.preview_into(nested_text.clone(), window, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    window.update(cx, |pane, _, cx| {
+        pane.search_subfolders(String::new(), cx);
+        assert_eq!(pane.preview_path.as_deref(), Some(nested_text.as_str()));
+        assert_eq!(pane.preview_back, vec![folder.to_string_lossy().into_owned()]);
+    }).unwrap();
+    assert_eq!(std::fs::read_to_string(&nested).unwrap(), "real nested preview");
+}
+
 // The analysis covers the listing, and the selection is still the
 // listing's: Delete there would send away a folder nobody sees.
 #[gpui::test]
