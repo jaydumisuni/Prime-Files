@@ -575,11 +575,8 @@ pub fn continue_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
 }
 
 #[cfg(target_os = "linux")]
-fn continue_copy_linux_progress(store: &dyn prime_files_store::KvStore, id: &str,
-    source: &mut File, destination: &File, name: &std::ffi::OsStr,
-    host: &str, mut should_pause: impl FnMut() -> bool,
-    progress: impl FnMut(u64,u64)) -> io::Result<CopyJobOutcome> {
-    use rustix::fs::AtFlags;
+fn open_bound_copy_stage(store:&dyn prime_files_store::KvStore,id:&str,source:&File,
+    destination:&File,name:&std::ffi::OsStr,host:&str) -> io::Result<(ResumeBinding,String,File,OwnedStage)> {
     use super::transfer_admission::observe_linux_attachment;
     let dir_name = copy_stage_dir_name(id)?;
     let b = ResumeBinding::recover(store, id)?.ok_or_else(|| invalid("no copy journal"))?;
@@ -602,7 +599,18 @@ fn continue_copy_linux_progress(store: &dyn prime_files_store::KvStore, id: &str
     let file = File::from(fd);
     if identity(&file)? != b.stage { return Err(invalid("copy stage changed")); }
     file.try_lock().map_err(io::Error::from)?;
-    let mut stage = OwnedStage { file };
+    if source_version(source)? != b.source {return Err(invalid("copy source changed"));}
+    let stage = OwnedStage { file };
+    Ok((b,dir_name,dir,stage))
+}
+
+#[cfg(target_os = "linux")]
+fn continue_copy_linux_progress(store: &dyn prime_files_store::KvStore, id: &str,
+    source: &mut File, destination: &File, name: &std::ffi::OsStr,
+    host: &str, mut should_pause: impl FnMut() -> bool,
+    progress: impl FnMut(u64,u64)) -> io::Result<CopyJobOutcome> {
+    let (b, dir_name, dir, mut stage)=open_bound_copy_stage(store,id,source,destination,name,host)?;
+    let target=b.target.as_ref().ok_or_else(||invalid("not a copy job journal"))?;
     match b.resume_linux_progress(source,&mut stage,host,&mut should_pause,progress) {
         Err(e) if e.kind()==io::ErrorKind::Interrupted => return Ok(CopyJobOutcome::Paused),
         Err(e) => return Err(e),
@@ -624,7 +632,7 @@ fn continue_copy_linux_progress(store: &dyn prime_files_store::KvStore, id: &str
     let cleanup = (|| {
         let current = open_private_stage_dir(destination,&dir_name)?;
         if directory_id(&current)? != target.stage_dir { return Err(invalid("stage directory was replaced")); }
-        fs::unlinkat(destination,dir_name.as_str(),AtFlags::REMOVEDIR)?;
+        fs::unlinkat(destination,dir_name.as_str(),fs::AtFlags::REMOVEDIR)?;
         destination.sync_all()?;
         store.delete(&journal_key(id)?).map_err(io::Error::other)
     })();
@@ -669,6 +677,30 @@ pub fn continue_copy_path_linux(store:&dyn prime_files_store::KvStore,id:&str,
     let transfer=super::ops::transfers::Transfer::start(dst);
     continue_copy_linux_progress(store,id,&mut source,&destination,name,host,should_pause,
         |copied,total|transfer.update(copied,total))
+}
+
+/// Explicit cancellation of a prepared copy. Never removes the final
+/// destination or a changed source. A publication is not a discardable stage.
+#[cfg(target_os = "linux")]
+pub fn discard_copy_path_linux(store:&dyn prime_files_store::KvStore,id:&str,
+    src:&Path,dst:&Path,host:&str) -> io::Result<()> {
+    use super::transfer_admission::observe_linux_attachment;
+    let (source,destination,name)=open_copy_paths(src,dst)?;
+    let (b,dir_name,dir,stage)=open_bound_copy_stage(store,id,&source,&destination,name,host)?;
+    let target=b.target.as_ref().ok_or_else(||invalid("not a copy job journal"))?;
+    if compare_volume(&b.volume,&observe_linux_attachment(&stage.file,host)?)!=VolumeRelation::SameAttachment {
+        return Err(invalid("copy stage attachment changed"));
+    }
+    let named=File::from(fs::openat(&dir,"part",OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::NONBLOCK|OFlags::CLOEXEC,Mode::empty())?);
+    if identity(&named)?!=b.stage {return Err(invalid("copy stage name changed"));}
+    let current=open_private_stage_dir(&destination,&dir_name)?;
+    if directory_id(&current)?!=target.stage_dir {return Err(invalid("copy stage directory changed"));}
+    fs::unlinkat(&dir,"part",fs::AtFlags::empty())?;
+    dir.sync_all()?;
+    // Empty-directory removal only; a replacement or extraneous entry remains.
+    fs::unlinkat(&destination,dir_name.as_str(),fs::AtFlags::REMOVEDIR)?;
+    destination.sync_all()?;
+    store.delete(&journal_key(id)?).map_err(io::Error::other)
 }
 
 /// Owner-local display hints for one interrupted copy; not file authority.
@@ -1092,6 +1124,35 @@ mod tests {
         assert!(continue_copy_path_linux(&store,&job.id,&job.source,&job.destination,"local-proof",||false).is_err());
         assert!(!dst.exists());
         assert_eq!(fs::read(&src).unwrap(),b"original data");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires actual local UUID-backed filesystem"]
+    fn cancelling_copy_discards_only_its_owned_partial_not_source_or_destination() {
+        use prime_files_store::{RedbKvStore,StoreLogConfig};
+        let d=tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let src=d.path().join("source");
+        let dst=d.path().join("final");
+        let bytes=vec![29;800_003];
+        fs::write(&src,&bytes).unwrap();
+        let store=RedbKvStore::open_in_memory(&StoreLogConfig::default()).unwrap();
+        prepare_copy_path_linux(&store,"cancel_fixture",&src,&dst,"local-proof").unwrap();
+        let mut checks=0;
+        assert!(matches!(continue_copy_path_linux(&store,"cancel_fixture",&src,&dst,"local-proof",||{checks+=1; checks>=5}).unwrap(),CopyJobOutcome::Paused));
+        let stage=d.path().join(".prime-files-resume-cancel_fixture/part");
+        let partial=fs::read(&stage).unwrap();
+        assert!(!partial.is_empty()&&partial.len()<bytes.len());
+        fs::write(&dst,b"other file").unwrap();
+        let held=File::open(&stage).unwrap();
+        held.try_lock().unwrap();
+        assert!(discard_copy_path_linux(&store,"cancel_fixture",&src,&dst,"local-proof").is_err());
+        drop(held);
+        discard_copy_path_linux(&store,"cancel_fixture",&src,&dst,"local-proof").unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(&dst).unwrap(),b"other file");
+        assert_eq!(fs::read(&src).unwrap(),bytes);
+        assert!(ResumeBinding::recover(&store,"cancel_fixture").unwrap().is_none());
     }
 
     #[test]
