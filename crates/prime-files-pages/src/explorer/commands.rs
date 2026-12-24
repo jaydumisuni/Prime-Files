@@ -265,6 +265,25 @@ impl ExplorerPane {
         }).detach();
     }
 
+    #[cfg(windows)]
+    pub(crate) fn open_native_terminal(&mut self,path:String,cx:&mut Context<Self>) {
+        self.open_in_menu=false;
+        let task=cx.background_spawn(async move {
+            let folder=std::path::Path::new(&path);
+            if !folder.is_absolute() || !folder.is_dir() {return Err("Not a local folder".to_string());}
+            if has_windows_terminal() && std::process::Command::new("wt.exe").arg("-d").arg(folder).spawn().is_ok() {return Ok(());}
+            let cmd=std::env::var_os("SystemRoot").map(|p|PathBuf::from(p).join("System32").join("cmd.exe")).ok_or("SystemRoot unavailable".to_string())?;
+            console(std::process::Command::new(cmd).arg("/K"),folder).map_err(|e|e.to_string())
+        });
+        cx.spawn(async move|this,cx|{
+            let outcome=task.await;
+            this.update(cx,|pane,cx|{
+                if let Err(e)=outcome {pane.set_status(StatusLevel::Error,format!("Could not open terminal: {e}"));}
+                cx.notify();
+            }).log_err();
+        }).detach();
+    }
+
     /// Opens the folder on screen in `program`, in a window of its own.
     pub(crate) fn open_in(&mut self, program: OpenIn, cx: &mut Context<Self>) {
         self.open_in_menu = false;

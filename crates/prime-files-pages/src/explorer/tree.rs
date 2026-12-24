@@ -117,7 +117,7 @@ impl ExplorerPane {
         let show_hidden = self.show_hidden;
         let mut children: Vec<std::sync::Arc<FileEntryDto>> = children
             .iter()
-            .filter(|child| show_hidden || !super::state::is_hidden(&child.name))
+            .filter(|child| show_hidden || !super::state::entry_is_hidden(child))
             .map(|child| std::sync::Arc::new(child.clone()))
             .collect();
         super::entries::sort_entries_with(&mut children, self.sort_key, self.sort_asc, self.folder_order);

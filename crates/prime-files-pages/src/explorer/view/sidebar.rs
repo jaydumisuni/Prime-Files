@@ -195,7 +195,7 @@ fn groups(
     let icon_px = ((ICON_SIZE * window.scale_factor()).round() as u32).max(16);
     #[allow(unused_mut)]
     let mut places = page.sidebar.places.clone().unwrap_or_default();
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     {places.quick_access=Bookmarks::shortcuts(&places.quick_access,cx);}
     if !super::panels::side(super::panels::Panel::Sidebar).is_column() {
         return render_band(page, &places, &look, icon_px, cover, cx);
@@ -299,7 +299,7 @@ fn render_section(
     match section {
         SidebarSection::QuickAccess => {
             let list=links(page, list, "quick-access", t!("Acesso rápido"), false, &quick_access(places, &own), first, cx);
-            if cfg!(target_os="linux") && !draw.icons_only {
+            if cfg!(any(target_os="linux", windows)) && !draw.icons_only {
                 list.child(div().id("quick-add-current").w_full().h(px(24.)).flex().items_center().gap_2().pl(px(10.)).rounded(px(4.))
                     .cursor_pointer().text_xs().text_color(rgb(theme::fg_secondary()))
                     .hover(|s|s.bg(rgb(theme::bg_hover())))
@@ -454,7 +454,7 @@ fn quick_access(places: &Places, own: &SidebarGroup) -> Vec<Place> {
 // or card stands for it.
 fn section_is_empty(section: SidebarSection, places: &Places, look: &SidebarLook, cx: &App) -> bool {
     match section {
-        SidebarSection::QuickAccess => cfg!(not(target_os="linux")) && quick_access(places, &look.group(section)).is_empty(),
+        SidebarSection::QuickAccess => cfg!(not(any(target_os="linux", windows))) && quick_access(places, &look.group(section)).is_empty(),
         SidebarSection::Favorites => places.favorites.is_empty(),
         SidebarSection::UserFolders => places.user_folders.is_empty(),
         SidebarSection::Drives => {
@@ -1668,7 +1668,7 @@ fn row(
 ) -> Stateful<Div> {
     let RowSpec { prefix, depth, expandable, menu } = spec;
     let active = place_is_open(place, &page.cwd);
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     let volume = page.sidebar.places.as_ref().and_then(|p|p.volumes.iter().find(|v|Some(v.mount.as_str())==place.path.as_deref())).cloned();
     let icon = page.sidebar.icons.icon_in(
         &place.parsing_name,
@@ -1688,9 +1688,9 @@ fn row(
             .text_color(rgb(theme::gray_500()))
             .into_any_element(),
     };
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     let icon = {
-        let asset = if place.parsing_name==THIS_PC || volume.as_ref().is_some_and(|v|v.mount=="/") {Some("icons/prime-machine.svg")}
+        let asset = if place.parsing_name==THIS_PC || volume.as_ref().is_some_and(|v|v.is_system()) {Some("icons/prime-machine.svg")}
             else if volume.is_some(){Some("icons/prime-volume.svg")}
             else if prefix=="quick-access" {match place.name.as_str(){
                 "Desktop"=>Some("icons/prime-machine.svg"),"Documents"=>Some("icons/file-text.svg"),
@@ -1708,7 +1708,7 @@ fn row(
         DriveUsage::None => None,
         DriveUsage::Beside | DriveUsage::Below => place.path.as_deref().and_then(|path| crate::explorer::drives::space(path, cx)),
     };
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     if draw.drive_usage!=DriveUsage::None {if let Some((free,total))=volume.as_ref().and_then(|v|v.space) {drive_space=Some(crate::explorer::drives::Space{free,total});}}
     let below = draw.drive_usage == DriveUsage::Below && drive_space.is_some();
     let dragged = SidebarDrag {
@@ -1893,7 +1893,7 @@ fn row(
                     .child(parent),
             )
         })
-        .when(cfg!(target_os="linux") && prefix=="quick-access", |this| {
+        .when(cfg!(any(target_os="linux", windows)) && prefix=="quick-access", |this| {
             let remove=place.clone();
             this.child(div().id(SharedString::from(format!("shortcut-remove-{}",place.parsing_name))).w(px(18.)).h_full().flex().items_center().justify_center()
                 .flex_shrink_0().cursor_pointer().text_color(rgb(theme::fg_secondary()))
@@ -1903,7 +1903,7 @@ fn row(
                     Bookmarks::change_shortcut(&defaults,&remove,true,cx);cx.notify();
                 })).child("×"))
         })
-        .when(place.pinned && draw.pins && !(cfg!(target_os="linux") && prefix=="quick-access"), |this| {
+        .when(place.pinned && draw.pins && !(cfg!(any(target_os="linux", windows)) && prefix=="quick-access"), |this| {
             this.child(
                 Icon::new(Icon::empty())
                     .path("icons/pin.svg")
@@ -1912,7 +1912,7 @@ fn row(
                     .text_color(rgb(theme::gray_500())),
             )
         });
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     let base=base.when_some(volume.filter(|v|v.can_unmount()),|row,volume|{
         row.child(div().id(SharedString::from(format!("eject-{}",volume.mount))).w(px(19.)).h_full().flex().items_center().justify_center()
             .flex_shrink_0().cursor_pointer().text_color(rgb(theme::fg_secondary()))

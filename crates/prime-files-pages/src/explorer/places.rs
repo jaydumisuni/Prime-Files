@@ -28,6 +28,26 @@ pub struct Place {
     pub pinned: bool,
 }
 
+#[cfg(any(windows,target_os="linux"))]
+fn default_shortcuts() -> Vec<Place> {
+            let mut quick_access = Vec::new();
+            let candidates = [
+                ("Desktop", dirs::desktop_dir()), ("Documents", dirs::document_dir()),
+                ("Downloads", dirs::download_dir()), ("Pictures", dirs::picture_dir()),
+                ("Screenshots", dirs::picture_dir().map(|p| p.join("Screenshots"))),
+                ("Videos", dirs::video_dir()),
+            ];
+            for (name,path) in candidates {
+                if let Some(path)=path.filter(|p| p.is_dir() && Some(p) != dirs::home_dir().as_ref()) {
+                    let path=path.to_string_lossy().into_owned();
+                    if !quick_access.iter().any(|p:&Place|p.path.as_deref()==Some(path.as_str())) {
+                        quick_access.push(Place{name:name.into(),path:Some(path.clone()),parsing_name:path,pinned:true});
+                    }
+                }
+            }
+    quick_access
+}
+
 /// Everything the sidebar lists.
 #[derive(Clone, Debug, Default)]
 pub struct Places {
@@ -39,7 +59,7 @@ pub struct Places {
     /// This PC itself, for its localized name.
     pub this_pc: Option<Place>,
     pub drives: Vec<Place>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) volumes: Vec<super::machine_nav::Volume>,
     /// What This PC holds that is no folder on disk: phones and cameras
     /// plugged in by USB (MTP), media servers. Until 10/11/2026 they were
@@ -345,14 +365,14 @@ impl ExplorerPane {
         .detach();
     }
 
-    #[cfg(target_os="linux")]
+    #[cfg(any(target_os="linux", windows))]
     pub(crate) fn unmount_volume(&mut self, volume:super::machine_nav::Volume, cx:&mut Context<Self>) {
         // Any current copy must settle first, even if the kernel would allow unmounting an idle destination.
         if super::super::prime_drop::transfer_busy(cx) || prime_files_services::fs::ops::transfers::any_active() {
             self.set_status(StatusLevel::Warning,"Wait for current transfers before ejecting.");
             cx.notify();return;
         }
-        if self.cwd==volume.mount || std::path::Path::new(&self.cwd).starts_with(&volume.mount) {
+        if super::same_path(&self.cwd,&volume.mount) || std::path::Path::new(&self.cwd).starts_with(&volume.mount) {
             self.set_status(StatusLevel::Warning,"Open a different location before ejecting this volume.");
             cx.notify();return;
         }
@@ -718,7 +738,7 @@ mod platform {
             tracing::debug!("CoInitializeEx: {error}");
         }
         // A pinned file is a favorite: Quick access itself pins only folders.
-        let (favorites, quick_access): (Vec<Place>, Vec<Place>) = children(QUICK_ACCESS)
+        let (favorites, _shell_quick_access): (Vec<Place>, Vec<Place>) = children(QUICK_ACCESS)
             .into_iter()
             .filter_map(|item| place(&item))
             .partition(|place| {
@@ -748,11 +768,14 @@ mod platform {
         if let Some(linux) = item(LINUX).and_then(|item| place(&item)) {
             other.push(linux);
         }
+        let volumes = super::super::machine_nav::windows_volumes(&drives);
+        let quick_access = super::default_shortcuts();
         Places {
             quick_access,
             favorites,
             this_pc: item(THIS_PC).and_then(|item| place(&item)),
             drives,
+            volumes,
             devices,
             other,
             user_folders: user_folders(),
@@ -863,21 +886,7 @@ mod platform {
         {
             let volumes = super::super::machine_nav::volumes();
             let drives = volumes.iter().map(|v| Place{name:v.name.clone(), path:Some(v.mount.clone()), parsing_name:v.mount.clone(), pinned:false}).collect();
-            let mut quick_access = Vec::new();
-            let candidates = [
-                ("Desktop", dirs::desktop_dir()), ("Documents", dirs::document_dir()),
-                ("Downloads", dirs::download_dir()), ("Pictures", dirs::picture_dir()),
-                ("Screenshots", dirs::picture_dir().map(|p| p.join("Screenshots"))),
-                ("Videos", dirs::video_dir()),
-            ];
-            for (name,path) in candidates {
-                if let Some(path)=path.filter(|p| p.is_dir() && Some(p) != dirs::home_dir().as_ref()) {
-                    let path=path.to_string_lossy().into_owned();
-                    if !quick_access.iter().any(|p:&Place|p.path.as_deref()==Some(path.as_str())) {
-                        quick_access.push(Place{name:name.into(),path:Some(path.clone()),parsing_name:path,pinned:true});
-                    }
-                }
-            }
+            let quick_access = super::default_shortcuts();
             return Places{user_folders:quick_access.clone(),quick_access,drives,volumes,..Default::default()};
         }
         #[cfg(not(target_os="linux"))]

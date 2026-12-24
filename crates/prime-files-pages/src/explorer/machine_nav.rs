@@ -20,6 +20,7 @@ pub(crate) struct Volume {
 
 #[cfg(target_os = "linux")]
 impl Volume {
+    pub(crate) fn is_system(&self) -> bool { self.mount == "/" }
     pub(crate) fn can_unmount(&self) -> bool {
         user_mount(&self.mount) && !self.uuid.is_empty() && !self.major_minor.is_empty()
             && self.device.starts_with("/dev/")
@@ -165,5 +166,82 @@ mod tests {
         assert_eq!(display_name(".bashrc", false, false), ".bashrc");
         assert_eq!(display_name("folder.ext", true, false), "folder.ext");
         assert_eq!(display_name("hello.txt", false, true), "hello.txt");
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Volume {
+    pub name: String,
+    pub mount: String,
+    guid: String,
+    drive_type: u32,
+    system: bool,
+    pub space: Option<(u64,u64)>,
+}
+#[cfg(windows)]
+impl Volume {
+    pub(crate) fn is_system(&self) -> bool { self.system }
+    pub(crate) fn can_unmount(&self) -> bool {
+        !self.system && self.drive_type == 2 && !self.guid.is_empty()
+    }
+    fn same_attachment(&self, other: &Self) -> bool {
+        self.mount.eq_ignore_ascii_case(&other.mount)
+            && self.guid.eq_ignore_ascii_case(&other.guid) && self.drive_type == other.drive_type
+    }
+}
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_volume(name: &str, mount: &str) -> Option<Volume> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW,GetVolumeNameForVolumeMountPointW,GetDiskFreeSpaceExW};
+    let bytes=mount.as_bytes();
+    if bytes.len()!=3 || !bytes[0].is_ascii_alphabetic() || bytes[1]!=b':' || bytes[2]!=b'\\' {return None;}
+    let wide=HSTRING::from(mount);
+    let drive_type=unsafe {GetDriveTypeW(&wide)};
+    let mut id=[0u16; 128];
+    let guid=if unsafe {GetVolumeNameForVolumeMountPointW(&wide,&mut id)}.is_ok() {
+      String::from_utf16_lossy(&id[..id.iter().position(|c|*c==0).unwrap_or(id.len())])
+    }else{String::new()};
+    let (mut free,mut total)=(0u64,0u64);
+    let space=if unsafe {GetDiskFreeSpaceExW(&wide,Some(&mut free),Some(&mut total),None)}.is_ok() && total>0 && free<=total {Some((free,total))} else {None};
+    // If SystemDrive is unavailable, refuse all eject eligibility.
+    let system=std::env::var("SystemDrive").map_or(true,|s|mount.trim_end_matches('\\').eq_ignore_ascii_case(&s));
+    Some(Volume{name:name.into(),mount:mount.into(),guid,drive_type,system,space})
+}
+#[cfg(windows)]
+pub(crate) fn windows_volumes(drives: &[super::places::Place]) -> Vec<Volume> {
+    drives.iter().filter_map(|p|windows_volume(&p.name,p.path.as_deref()?)).collect()
+}
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn unmount(expected: &Volume) -> Result<(),String> {
+    use windows::core::{HSTRING,PCWSTR,w};
+    use windows::Win32::System::Com::{CoInitializeEx,COINIT_APARTMENTTHREADED,CoUninitialize};
+    use windows::Win32::UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL};
+    if !expected.can_unmount() {return Err("Not an eligible removable volume".into());}
+    let current=windows_volume(&expected.name,&expected.mount).ok_or("Volume no longer present")?;
+    if !current.can_unmount() || !expected.same_attachment(&current) {return Err("Volume attachment changed".into());}
+    // Ask Windows Shell to perform the device's supported eject verb. Never force a
+    // dismount: Windows may veto busy devices, and unsupported verbs fail closed.
+    let com=unsafe {CoInitializeEx(None,COINIT_APARTMENTTHREADED)}.is_ok();
+    let result=unsafe {ShellExecuteW(None,w!("eject"),&HSTRING::from(&current.mount),PCWSTR::null(),PCWSTR::null(),SW_SHOWNORMAL)};
+    if com {unsafe {CoUninitialize()};}
+    if result.0 as isize <=32 {return Err("Windows did not accept safe eject".into());}
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if windows_volume(&expected.name,&expected.mount).is_none_or(|v|!v.same_attachment(expected)) {return Ok(());}
+    }
+    Err("Windows has not confirmed removal; wait for its safe-removal notification".into())
+}
+#[cfg(all(test,windows))]
+mod windows_tests {
+    use super::*;
+    #[test]
+    fn system_fixed_and_unidentified_volumes_are_not_ejectable() {
+        let mut v=Volume{name:"USB".into(),mount:"E:\\".into(),guid:"volume-guid".into(),drive_type:2,system:false,space:None};
+        assert!(v.can_unmount());v.system=true;assert!(!v.can_unmount());v.system=false;v.drive_type=3;assert!(!v.can_unmount());v.drive_type=2;
+        let mut next=v.clone();next.guid="different".into();assert!(!v.same_attachment(&next));
+        v.guid.clear();assert!(!v.can_unmount());
     }
 }

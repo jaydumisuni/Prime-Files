@@ -583,7 +583,7 @@ impl ExplorerPane {
             MenuPurpose::Listing { target: Target::Items(paths), .. } => {
                 let menu = menu_config();
                 let mut before = vec![Entry::command(Command::PrimeDrop as u32, "Send via Prime Drop").with_icon("icons/folder-plus.svg")];
-                #[cfg(target_os="linux")]
+                #[cfg(any(target_os="linux", windows))]
                 if paths.len()==1 && self.filtered_entries.iter().any(|entry|entry.kind=="dir"&&entry.path==paths[0]) {
                     before.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
                 }
@@ -884,7 +884,7 @@ impl ExplorerPane {
     fn apply_choice(&mut self, purpose: MenuPurpose, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         match purpose {
             MenuPurpose::Listing { target, one_folder, .. } => {
-                #[cfg(target_os="linux")]
+                #[cfg(any(target_os="linux", windows))]
                 if matches!(choice,Choice::Own(id) if Command::from_id(id)==Some(Command::OpenTerminalHere)) {
                     let folder=match &target{Target::Background(path)=>Some(path.clone()),Target::Items(paths) if one_folder&&paths.len()==1=>paths.first().cloned(),_=>None};
                     if let Some(path)=folder{self.open_native_terminal(path,cx);}return;
@@ -1487,7 +1487,7 @@ impl ExplorerPane {
             })
             .with_icon("icons/external-link.svg"),
         ];
-        #[cfg(target_os="linux")]
+        #[cfg(any(target_os="linux", windows))]
         if std::path::Path::new(&self.cwd).is_absolute() {
             entries.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
             entries.push(Entry::command(Command::CopyPath as u32,t!("Copiar como caminho")).with_icon("icons/link.svg"));
@@ -1632,7 +1632,7 @@ impl ExplorerPane {
             }
             Command::ToggleExtensions => self.write_config("ui","show_extensions",(!self.show_extensions).to_string(),cx),
             Command::OpenTerminalHere => {
-                #[cfg(target_os="linux")]
+                #[cfg(any(target_os="linux", windows))]
                 self.open_native_terminal(self.cwd.clone(),cx);
             }
             Command::TogglePreview => {self.preview_visible=!self.preview_visible;super::view::panels::remember_preview_shown(self.preview_visible,cx);cx.notify();},

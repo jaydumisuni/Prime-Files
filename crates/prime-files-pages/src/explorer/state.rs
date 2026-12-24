@@ -1340,7 +1340,7 @@ impl ExplorerPane {
         let visible = self
             .entries
             .iter()
-            .filter(move |entry| show_hidden || !is_hidden(&entry.name))
+            .filter(move |entry| show_hidden || !entry_is_hidden(entry))
             .filter(move |entry| kind_filter.matches(entry))
             .filter(move |entry| name_filter.matches(&entry.name))
             .filter(move |entry| {
@@ -1604,6 +1604,10 @@ fn sort_key_from_config(order: config::SortOrder) -> SortKey {
     }
 }
 
+pub(crate) fn entry_is_hidden(entry: &FileEntryDto) -> bool {
+    is_hidden(&entry.name) || cfg!(windows) && entry.attributes & 0x2 != 0
+}
+
 pub(crate) fn is_hidden(name: &str) -> bool {
     name.starts_with('.')
 }
@@ -1618,6 +1622,13 @@ mod tests {
         assert!(is_hidden("..git"));
         assert!(!is_hidden("visible.txt"));
         assert!(!is_hidden(""));
+    }
+
+    #[test]
+    fn hidden_attribute_is_respected_on_windows_only() {
+        let entry=FileEntryDto{name:"ordinary.txt".into(),path:"ordinary.txt".into(),kind:"file".into(),size:0,created:0,modified:0,attributes:2};
+        assert_eq!(entry_is_hidden(&entry),cfg!(windows));
+        assert!(!entry_is_hidden(&FileEntryDto{attributes:0,..entry}));
     }
 
     #[test]
