@@ -102,10 +102,26 @@ pub enum PublishReceipt {
 /// attachment. Persistence and reattachment requalification are caller
 /// responsibilities, not implemented by this type.
 pub struct ResumeBinding {
+    hints: Option<CopyPathHints>,
     target: Option<CopyTarget>,
     source: SourceVersion,
     stage: EntryId,
     volume: VolumeObservation,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CopyPathHints {
+    source: std::path::PathBuf,
+    destination: std::path::PathBuf,
+}
+
+fn path_hint_bytes(path: &Path) -> io::Result<&[u8]> {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes=path.as_os_str().as_bytes();
+    if !path.is_absolute() || bytes.is_empty() || bytes.len()>4096 || bytes.contains(&0) {
+        return Err(invalid("invalid absolute copy path hint"));
+    }
+    Ok(bytes)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -149,7 +165,7 @@ impl ResumeBinding {
         if source.entry == stage || compare_volume(&volume, &volume) != VolumeRelation::SameAttachment {
             return Err(invalid("invalid source, stage or volume binding"));
         }
-        Ok(Self { target: None, source, stage, volume })
+        Ok(Self { hints: None, target: None, source, stage, volume })
     }
 
     /// Verify the identity and byte prefix of a locked stage. Both file
@@ -328,6 +344,8 @@ impl ResumeBinding {
 // Journal values are owner-local records, not remotely supplied authority.
 const JOURNAL_MAGIC: &[u8; 4] = b"PRJ1";
 const COPY_JOURNAL_MAGIC: &[u8; 4] = b"PRJ2";
+const PATH_JOURNAL_MAGIC: &[u8; 4] = b"PRJ3";
+const MAX_PATH_RECORD: usize = 16_384;
 const MAX_TOKEN: usize = 512;
 const MAX_RECORD: usize = 4096;
 
@@ -372,7 +390,8 @@ impl ResumeBinding {
     pub fn persist(&self, store: &dyn prime_files_store::KvStore, id: &str) -> io::Result<()> {
         let key = journal_key(id)?;
         let mut out = Vec::with_capacity(256);
-        out.extend_from_slice(if self.target.is_some() { COPY_JOURNAL_MAGIC } else { JOURNAL_MAGIC });
+        out.extend_from_slice(if self.hints.is_some() { PATH_JOURNAL_MAGIC }
+            else if self.target.is_some() { COPY_JOURNAL_MAGIC } else { JOURNAL_MAGIC });
         for value in [self.source.entry.0, self.source.entry.1, self.source.length,
             self.source.modified.0 as u64, self.source.modified.1 as u64,
             self.source.changed.0 as u64, self.source.changed.1 as u64,
@@ -391,6 +410,14 @@ impl ResumeBinding {
                 out.extend_from_slice(name);
             }
         }
+        if let Some(hints)=&self.hints {
+            if self.target.is_none() { return Err(invalid("copy path hints require target binding")); }
+            for path in [&hints.source,&hints.destination] {
+                let bytes=path_hint_bytes(path)?;
+                out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                out.extend_from_slice(bytes);
+            }
+        }
         if let Some(existing) = store.get(&key).map_err(io::Error::other)? {
             return if existing == out { Ok(()) } else { Err(invalid("transfer id already binds a different stage")) };
         }
@@ -403,12 +430,13 @@ impl ResumeBinding {
     pub fn recover(store: &dyn prime_files_store::KvStore, id: &str) -> io::Result<Option<Self>> {
         let key = journal_key(id)?;
         let Some(record) = store.get(&key).map_err(io::Error::other)? else { return Ok(None) };
-        if record.len() > MAX_RECORD { return Err(invalid("oversized journal")); }
+        if record.len() > MAX_PATH_RECORD { return Err(invalid("oversized journal")); }
         let mut input = record.as_slice();
         let magic = take::<4>(&mut input)?;
-        if &magic != JOURNAL_MAGIC && &magic != COPY_JOURNAL_MAGIC {
+        if &magic != JOURNAL_MAGIC && &magic != COPY_JOURNAL_MAGIC && &magic != PATH_JOURNAL_MAGIC {
             return Err(invalid("unknown journal version"));
         }
+        if &magic != PATH_JOURNAL_MAGIC && record.len()>MAX_RECORD { return Err(invalid("oversized journal")); }
         let mut n = || -> io::Result<u64> { Ok(u64::from_le_bytes(take::<8>(&mut input)?)) };
         let source = SourceVersion {
             entry: EntryId(n()?, n()?), length: n()?,
@@ -418,7 +446,7 @@ impl ResumeBinding {
         if read_token(&mut input)? != id { return Err(invalid("journal transfer mismatch")); }
         let volume = VolumeObservation { host: read_token(&mut input)?, filesystem: read_token(&mut input)?,
             boot: read_token(&mut input)?, attachment: read_token(&mut input)? };
-        let target = if &magic == COPY_JOURNAL_MAGIC {
+        let target = if &magic == COPY_JOURNAL_MAGIC || &magic == PATH_JOURNAL_MAGIC {
             use std::os::unix::ffi::OsStrExt;
             let mut n = || -> io::Result<u64> { Ok(u64::from_le_bytes(take::<8>(&mut input)?)) };
             let stage_dir = EntryId(n()?, n()?);
@@ -432,11 +460,24 @@ impl ResumeBinding {
             };
             Some(CopyTarget { stage_dir, destination_dir, stage_name: name()?, destination_name: name()? })
         } else { None };
+        let hints = if &magic == PATH_JOURNAL_MAGIC {
+            use std::os::unix::ffi::OsStrExt;
+            let mut path=|| -> io::Result<std::path::PathBuf> {
+                let len=u16::from_le_bytes(take::<2>(&mut input)?) as usize;
+                if len==0 || len>4096 || input.len()<len { return Err(invalid("invalid path hint length")); }
+                let (bytes,rest)=input.split_at(len);
+                input=rest;
+                let p=Path::new(std::ffi::OsStr::from_bytes(bytes));
+                path_hint_bytes(p)?;
+                Ok(p.to_path_buf())
+            };
+            Some(CopyPathHints {source:path()?,destination:path()?})
+        } else {None};
         if !input.is_empty() || source.entry == stage
             || compare_volume(&volume, &volume) != VolumeRelation::SameAttachment {
             return Err(invalid("invalid journal binding"));
         }
-        Ok(Some(Self { target, source, stage, volume }))
+        Ok(Some(Self { hints, target, source, stage, volume }))
     }
 }
 
@@ -475,6 +516,13 @@ fn open_private_stage_dir(destination: &File, leaf: &str) -> io::Result<File> {
 #[cfg(target_os = "linux")]
 pub fn prepare_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
     source: &File, destination: &File, name: &std::ffi::OsStr, host: &str) -> io::Result<()> {
+    prepare_copy_linux_hints(store,id,source,destination,name,host,None)
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_copy_linux_hints(store: &dyn prime_files_store::KvStore, id: &str,
+    source: &File, destination: &File, name: &std::ffi::OsStr, host: &str,
+    hints: Option<CopyPathHints>) -> io::Result<()> {
     use super::transfer_admission::observe_linux_attachment;
     use rustix::fs::AtFlags;
     static PREPARATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -503,8 +551,9 @@ pub fn prepare_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
         identity(&file)?;
         file.try_lock().map_err(io::Error::from)?;
         let stage = OwnedStage { file };
-        let b = ResumeBinding::capture_copy_linux(source, &stage, &dir, std::ffi::OsStr::new("part"),
+        let mut b = ResumeBinding::capture_copy_linux(source, &stage, &dir, std::ffi::OsStr::new("part"),
             destination, name, host)?;
+        b.hints=hints;
         stage.file.sync_all()?;
         dir.sync_all()?;
         destination.sync_all()?;
@@ -601,9 +650,14 @@ fn open_copy_paths<'a>(src: &Path, dst: &'a Path) -> io::Result<(File,File,&'a s
 #[cfg(target_os = "linux")]
 pub fn prepare_copy_path_linux(store: &dyn prime_files_store::KvStore,id:&str,
     src:&Path,dst:&Path,host:&str) -> io::Result<()> {
-    let (source,destination,name)=open_copy_paths(src,dst)?;
-    super::transfer_admission::preflight_large_copy(source.metadata()?.len(),dst)?;
-    prepare_copy_linux(store,id,&source,&destination,name,host)
+    let src=std::path::absolute(src)?;
+    let dst=std::path::absolute(dst)?;
+    path_hint_bytes(&src)?;
+    path_hint_bytes(&dst)?;
+    let (source,destination,name)=open_copy_paths(&src,&dst)?;
+    super::transfer_admission::preflight_large_copy(source.metadata()?.len(),&dst)?;
+    let hints=CopyPathHints {source:src.clone(),destination:dst.clone()};
+    prepare_copy_linux_hints(store,id,&source,&destination,name,host,Some(hints))
 }
 
 /// Resume the exact prepared copy from the actual selected source/target.
@@ -615,6 +669,38 @@ pub fn continue_copy_path_linux(store:&dyn prime_files_store::KvStore,id:&str,
     let transfer=super::ops::transfers::Transfer::start(dst);
     continue_copy_linux_progress(store,id,&mut source,&destination,name,host,should_pause,
         |copied,total|transfer.update(copied,total))
+}
+
+/// Owner-local display hints for one interrupted copy; not file authority.
+#[derive(Debug)]
+pub struct CopyJobHint {
+    pub id: String,
+    pub source: std::path::PathBuf,
+    pub destination: std::path::PathBuf,
+}
+
+/// Existing journal discovery, without accessing the source or destination.
+#[derive(Debug,Default)]
+pub struct CopyJobList {
+    pub jobs: Vec<CopyJobHint>,
+    pub unreadable: usize,
+}
+
+/// Read durable path hints. Unknown/legacy records do not grant access, and
+/// all actual resume operations still re-verify original source and target.
+pub fn list_copy_jobs(store:&dyn prime_files_store::KvStore) -> io::Result<CopyJobList> {
+    let mut result=CopyJobList::default();
+    for (key,_) in store.list_namespace("transfer_resume").map_err(io::Error::other)? {
+        let Some(id)=key.as_str().strip_prefix("transfer_resume.") else {continue};
+        match ResumeBinding::recover(store,id) {
+            Ok(Some(binding)) => if let Some(hints)=binding.hints {
+                result.jobs.push(CopyJobHint {id:id.to_owned(),source:hints.source,destination:hints.destination});
+            },
+            Ok(None) => (),
+            Err(_) => result.unreadable+=1,
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -975,6 +1061,37 @@ mod tests {
         assert!(seen.windows(2).all(|w|w[0].0<=w[1].0));
         assert!(transfers::progress(&dst).is_none());
         assert_eq!(fs::read(dst).unwrap(),bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires actual local UUID-backed filesystem"]
+    fn path_copy_jobs_are_discoverable_after_store_reopen_without_authorizing_replacement() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig, KvStore, KvKey};
+        use std::os::unix::ffi::OsStrExt;
+        let d=tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let src=d.path().join(std::ffi::OsStr::from_bytes(b"source-\xff"));
+        let dst=d.path().join("selected-destination");
+        let state=d.path().join("store.redb");
+        fs::write(&src,b"original data").unwrap();
+        {
+            let store=RedbKvStore::open(&state,&StoreLogConfig::default()).unwrap();
+            prepare_copy_path_linux(&store,"discover_fixture",&src,&dst,"local-proof").unwrap();
+            store.put(&KvKey::new("transfer_resume","malformed").unwrap(),b"bad").unwrap();
+        }
+        let store=RedbKvStore::open(&state,&StoreLogConfig::default()).unwrap();
+        let jobs=list_copy_jobs(&store).unwrap();
+        assert_eq!(jobs.unreadable,1);
+        assert_eq!(jobs.jobs.len(),1);
+        let job=&jobs.jobs[0];
+        assert_eq!(job.id,"discover_fixture");
+        assert_eq!(job.source,src);
+        assert_eq!(job.destination,dst);
+        fs::rename(&src,d.path().join("moved-source")).unwrap();
+        fs::write(&src,b"original data").unwrap();
+        assert!(continue_copy_path_linux(&store,&job.id,&job.source,&job.destination,"local-proof",||false).is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read(&src).unwrap(),b"original data");
     }
 
     #[test]
