@@ -102,9 +102,43 @@ pub enum PublishReceipt {
 /// attachment. Persistence and reattachment requalification are caller
 /// responsibilities, not implemented by this type.
 pub struct ResumeBinding {
+    target: Option<CopyTarget>,
     source: SourceVersion,
     stage: EntryId,
     volume: VolumeObservation,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CopyTarget {
+    stage_dir: EntryId,
+    stage_name: Vec<u8>,
+    destination_dir: EntryId,
+    destination_name: Vec<u8>,
+}
+
+fn directory_id(file: &File) -> io::Result<EntryId> {
+    let m = file.metadata()?;
+    if !m.is_dir() { return Err(invalid("expected held directory")); }
+    Ok(EntryId(m.dev(), m.ino()))
+}
+
+fn leaf_bytes(name: &std::ffi::OsStr) -> io::Result<Vec<u8>> {
+    use std::{os::unix::ffi::OsStrExt, path::Component};
+    let mut pieces = Path::new(name).components();
+    let bytes = name.as_bytes();
+    if !matches!(pieces.next(), Some(Component::Normal(part)) if part == name)
+        || pieces.next().is_some() || bytes.is_empty() || bytes.len() > 255 || bytes.contains(&0) {
+        return Err(invalid("invalid copy leaf"));
+    }
+    Ok(bytes.to_vec())
+}
+
+impl CopyTarget {
+    fn capture(stage_dir: &File, stage_name: &std::ffi::OsStr, destination_dir: &File,
+        destination_name: &std::ffi::OsStr) -> io::Result<Self> {
+        Ok(Self { stage_dir: directory_id(stage_dir)?, stage_name: leaf_bytes(stage_name)?,
+            destination_dir: directory_id(destination_dir)?, destination_name: leaf_bytes(destination_name)? })
+    }
 }
 
 impl ResumeBinding {
@@ -115,7 +149,7 @@ impl ResumeBinding {
         if source.entry == stage || compare_volume(&volume, &volume) != VolumeRelation::SameAttachment {
             return Err(invalid("invalid source, stage or volume binding"));
         }
-        Ok(Self { source, stage, volume })
+        Ok(Self { target: None, source, stage, volume })
     }
 
     /// Verify the identity and byte prefix of a locked stage. Both file
@@ -142,6 +176,27 @@ impl ResumeBinding {
     pub fn capture_linux(source: &File, stage: &OwnedStage, host: &str) -> io::Result<Self> {
         let volume = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
         Self::capture(source, stage, volume)
+    }
+
+    /// Capture the exact selected publication target in the immutable copy journal.
+    /// The stage directory is allocated privately by the caller for this copy.
+    #[cfg(target_os = "linux")]
+    pub fn capture_copy_linux(source: &File, stage: &OwnedStage, stage_dir: &File,
+        stage_name: &std::ffi::OsStr, destination_dir: &File,
+        destination_name: &std::ffi::OsStr, host: &str) -> io::Result<Self> {
+        use super::transfer_admission::observe_linux_attachment;
+        let mut binding = Self::capture_linux(source, stage, host)?;
+        let target = CopyTarget::capture(stage_dir, stage_name, destination_dir, destination_name)?;
+        for dir in [stage_dir, destination_dir] {
+            if compare_volume(&binding.volume, &observe_linux_attachment(dir, host)?) != VolumeRelation::SameAttachment {
+                return Err(invalid("copy target attachment mismatch"));
+            }
+        }
+        let named = File::from(fs::openat(stage_dir, stage_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
+        if identity(&named)? != binding.stage { return Err(invalid("copy stage name mismatch")); }
+        binding.target = Some(target);
+        Ok(binding)
     }
 
     /// Complete a same-attachment Linux stage. It remains private and is
@@ -214,6 +269,11 @@ impl ResumeBinding {
             || !stage_dir.metadata()?.is_dir() || !destination_dir.metadata()?.is_dir() {
             return Err(invalid("publication requires held directories and single entry names"));
         }
+        if let Some(target) = &self.target {
+            if &CopyTarget::capture(stage_dir, stage_name, destination_dir, destination_name)? != target {
+                return Err(invalid("copy publication target differs from journal"));
+            }
+        }
         let current = observe_linux_attachment(&stage.file, host)?;
         for dir in [stage_dir, destination_dir] {
             if compare_volume(&current, &observe_linux_attachment(dir, host)?) != VolumeRelation::SameAttachment {
@@ -252,6 +312,7 @@ impl ResumeBinding {
 // The existing transactional host KV is reused; this is not a new store.
 // Journal values are owner-local records, not remotely supplied authority.
 const JOURNAL_MAGIC: &[u8; 4] = b"PRJ1";
+const COPY_JOURNAL_MAGIC: &[u8; 4] = b"PRJ2";
 const MAX_TOKEN: usize = 512;
 const MAX_RECORD: usize = 4096;
 
@@ -296,7 +357,7 @@ impl ResumeBinding {
     pub fn persist(&self, store: &dyn prime_files_store::KvStore, id: &str) -> io::Result<()> {
         let key = journal_key(id)?;
         let mut out = Vec::with_capacity(256);
-        out.extend_from_slice(JOURNAL_MAGIC);
+        out.extend_from_slice(if self.target.is_some() { COPY_JOURNAL_MAGIC } else { JOURNAL_MAGIC });
         for value in [self.source.entry.0, self.source.entry.1, self.source.length,
             self.source.modified.0 as u64, self.source.modified.1 as u64,
             self.source.changed.0 as u64, self.source.changed.1 as u64,
@@ -305,6 +366,15 @@ impl ResumeBinding {
         }
         for token in [id, &self.volume.host, &self.volume.filesystem, &self.volume.boot, &self.volume.attachment] {
             encode_token(&mut out, token)?;
+        }
+        if let Some(target) = &self.target {
+            for n in [target.stage_dir.0, target.stage_dir.1, target.destination_dir.0, target.destination_dir.1] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            for name in [&target.stage_name, &target.destination_name] {
+                out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                out.extend_from_slice(name);
+            }
         }
         if let Some(existing) = store.get(&key).map_err(io::Error::other)? {
             return if existing == out { Ok(()) } else { Err(invalid("transfer id already binds a different stage")) };
@@ -320,7 +390,10 @@ impl ResumeBinding {
         let Some(record) = store.get(&key).map_err(io::Error::other)? else { return Ok(None) };
         if record.len() > MAX_RECORD { return Err(invalid("oversized journal")); }
         let mut input = record.as_slice();
-        if &take::<4>(&mut input)? != JOURNAL_MAGIC { return Err(invalid("unknown journal version")); }
+        let magic = take::<4>(&mut input)?;
+        if &magic != JOURNAL_MAGIC && &magic != COPY_JOURNAL_MAGIC {
+            return Err(invalid("unknown journal version"));
+        }
         let mut n = || -> io::Result<u64> { Ok(u64::from_le_bytes(take::<8>(&mut input)?)) };
         let source = SourceVersion {
             entry: EntryId(n()?, n()?), length: n()?,
@@ -330,11 +403,25 @@ impl ResumeBinding {
         if read_token(&mut input)? != id { return Err(invalid("journal transfer mismatch")); }
         let volume = VolumeObservation { host: read_token(&mut input)?, filesystem: read_token(&mut input)?,
             boot: read_token(&mut input)?, attachment: read_token(&mut input)? };
+        let target = if &magic == COPY_JOURNAL_MAGIC {
+            use std::os::unix::ffi::OsStrExt;
+            let mut n = || -> io::Result<u64> { Ok(u64::from_le_bytes(take::<8>(&mut input)?)) };
+            let stage_dir = EntryId(n()?, n()?);
+            let destination_dir = EntryId(n()?, n()?);
+            let mut name = || -> io::Result<Vec<u8>> {
+                let len = u16::from_le_bytes(take::<2>(&mut input)?) as usize;
+                if len == 0 || len > 255 || input.len() < len { return Err(invalid("invalid journal leaf length")); }
+                let (bytes, rest) = input.split_at(len);
+                input = rest;
+                leaf_bytes(std::ffi::OsStr::from_bytes(bytes))
+            };
+            Some(CopyTarget { stage_dir, destination_dir, stage_name: name()?, destination_name: name()? })
+        } else { None };
         if !input.is_empty() || source.entry == stage
             || compare_volume(&volume, &volume) != VolumeRelation::SameAttachment {
             return Err(invalid("invalid journal binding"));
         }
-        Ok(Some(Self { source, stage, volume }))
+        Ok(Some(Self { target, source, stage, volume }))
     }
 }
 
@@ -587,6 +674,45 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(),b"stranger");
         assert_eq!(fs::read(dir.path().join("original")).unwrap(),b"source");
         assert!(!dir.path().join("final").exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires actual local UUID-backed filesystem"]
+    fn native_copy_target_survives_journal_reopen_and_refuses_redirection() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig};
+        use std::ffi::OsStr;
+        let d = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        for name in ["stage-dir", "destination", "other"] {
+            fs::create_dir(d.path().join(name)).unwrap();
+        }
+        let source_path = d.path().join("source");
+        let stage_path = d.path().join("stage-dir/part");
+        fs::write(&source_path, b"exact bytes").unwrap();
+        let mut source = File::open(&source_path).unwrap();
+        let mut stage = OwnedStage::create(&stage_path).unwrap();
+        let sd = File::open(d.path().join("stage-dir")).unwrap();
+        let dest = File::open(d.path().join("destination")).unwrap();
+        let other = File::open(d.path().join("other")).unwrap();
+        let journal = d.path().join("state.redb");
+        {
+            let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+            let b = ResumeBinding::capture_copy_linux(&source, &stage, &sd, OsStr::new("part"), &dest, OsStr::new("final"), "local-test-host").unwrap();
+            b.persist(&store, "copy_fixture").unwrap();
+            b.resume_linux(&mut source, &mut stage, "local-test-host", || false).unwrap();
+        }
+        drop(stage);
+        let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+        let b = ResumeBinding::recover(&store, "copy_fixture").unwrap().unwrap();
+        let mut stage = OwnedStage::reopen(&stage_path, b.stage_identity()).unwrap();
+        for (dir, leaf) in [(&other, "final"), (&dest, "different")] {
+            assert!(b.publish_linux(&mut source, &mut stage, &sd, OsStr::new("part"), dir, OsStr::new(leaf), "local-test-host", || false).is_err());
+        }
+        assert!(!d.path().join("other/final").exists());
+        assert!(!d.path().join("destination/different").exists());
+        assert_eq!(fs::read(&stage_path).unwrap(), b"exact bytes");
+        assert!(matches!(b.publish_linux(&mut source, &mut stage, &sd, OsStr::new("part"), &dest, OsStr::new("final"), "local-test-host", || false).unwrap(), PublishReceipt::Durable));
+        assert_eq!(fs::read(d.path().join("destination/final")).unwrap(), b"exact bytes");
     }
 
     #[test]
