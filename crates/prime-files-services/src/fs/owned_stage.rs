@@ -125,6 +125,61 @@ impl ResumeBinding {
         Ok(offset)
     }
 
+    /// Bind the actual Linux destination stage, not a caller-invented volume
+    /// or the spelling of its parent path.
+    #[cfg(target_os = "linux")]
+    pub fn capture_linux(source: &File, stage: &OwnedStage, host: &str) -> io::Result<Self> {
+        let volume = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
+        Self::capture(source, stage, volume)
+    }
+
+    /// Complete a same-attachment Linux stage. It remains private and is
+    /// never published by this method. The caller must still qualify the
+    /// destination and atomically publish without clobbering a new arrival.
+    #[cfg(target_os = "linux")]
+    pub fn resume_linux(&self, source: &mut File, stage: &mut OwnedStage, host: &str,
+        should_stop: impl FnMut() -> bool) -> io::Result<u64> {
+        let current = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
+        let bytes = self.append_verified(source, stage, &current, should_stop)?;
+        let after = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
+        if compare_volume(&current, &after) != VolumeRelation::SameAttachment {
+            return Err(invalid("attachment changed during resume"));
+        }
+        Ok(bytes)
+    }
+
+    // Verify before writing; bounded append; flush; verify the complete
+    // stage against the still-bound source. No truncation or destination
+    // publication. A cancelled copy retains only its actual partial data,
+    // whose prefix is verified afresh on a subsequent attempt.
+    #[cfg(any(target_os = "linux", test))]
+    fn append_verified(&self, source: &mut File, stage: &mut OwnedStage,
+        volume: &VolumeObservation, mut should_stop: impl FnMut() -> bool) -> io::Result<u64> {
+        use std::io::{Read, Write};
+        use super::verified_resume::VERIFY_BLOCK_BYTES;
+        let offset = self.verify(source, stage, volume, &mut should_stop)?;
+        let mut remaining = self.source.length - offset;
+        if remaining != 0 {
+            let mut buffer = vec![0u8; VERIFY_BLOCK_BYTES];
+            while remaining != 0 {
+                if should_stop() {
+                    stage.file.sync_data()?;
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "resume append cancelled"));
+                }
+                let count = remaining.min(VERIFY_BLOCK_BYTES as u64) as usize;
+                source.read_exact(&mut buffer[..count])?;
+                stage.file.write_all(&buffer[..count])?;
+                remaining -= count as u64;
+            }
+        }
+        stage.file.sync_all()?;
+        let verified = self.verify(source, stage, volume, &mut should_stop)?;
+        if verified != self.source.length {
+            return Err(invalid("completed stage length differs from source"));
+        }
+        Ok(verified)
+    }
+
     /// The stage identity for a subsequent open on the same attachment.
     pub fn stage_identity(&self) -> EntryId { self.stage }
 }
@@ -350,6 +405,66 @@ mod tests {
         store.put(&KvKey::new("transfer_resume", "other").unwrap(), &record).unwrap();
         assert!(ResumeBinding::recover(&store, "other").is_err());
         assert_eq!(ResumeBinding::recover(&store, "fixture").unwrap().unwrap().stage_identity(), a.identity().unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a local UUID-backed filesystem and Linux unique mount IDs; run in host qualification"]
+    fn real_linux_partial_resumes_after_journal_reopen() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig};
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("stage");
+        let journal = dir.path().join("state.redb");
+        let bytes: Vec<u8> = (0..700_003).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &bytes).unwrap();
+        let mut source = File::open(&src).unwrap();
+        let mut stage = OwnedStage::create(&dst).unwrap();
+        stage.file.write_all(&bytes[..17]).unwrap();
+        stage.file.sync_all().unwrap();
+        let binding = ResumeBinding::capture_linux(&source, &stage, "local-test-host").unwrap();
+        {
+            let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+            binding.persist(&store, "native_resume").unwrap();
+        }
+        drop(stage);
+        let store = RedbKvStore::open(&journal, &StoreLogConfig::default()).unwrap();
+        let binding = ResumeBinding::recover(&store, "native_resume").unwrap().unwrap();
+        let mut stage = OwnedStage::reopen(&dst, binding.stage_identity()).unwrap();
+        assert!(binding.resume_linux(&mut source, &mut stage, "wrong-host", || false).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), bytes[..17]);
+        assert_eq!(binding.resume_linux(&mut source, &mut stage, "local-test-host", || false).unwrap(), bytes.len() as u64);
+        assert_eq!(fs::read(&dst).unwrap(), bytes);
+        assert_eq!(fs::read(&src).unwrap(), bytes);
+    }
+
+    #[test]
+    fn resume_append_rejects_corruption_and_preserves_cancellable_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dst = dir.path().join("stage");
+        let bytes = vec![17; super::super::verified_resume::VERIFY_BLOCK_BYTES * 3 + 7];
+        fs::write(&src, &bytes).unwrap();
+        let mut source = File::open(&src).unwrap();
+        let mut stage = OwnedStage::create(&dst).unwrap();
+        stage.file.write_all(b"x").unwrap();
+        let binding = ResumeBinding::capture(&source, &stage, volume()).unwrap();
+        assert!(binding.append_verified(&mut source, &mut stage, &volume(), || false).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"x");
+        stage.file.set_len(0).unwrap();
+        stage.file.rewind().unwrap();
+        stage.file.write_all(&bytes[..17]).unwrap();
+        let mut checks = 0;
+        let error = binding.append_verified(&mut source, &mut stage, &volume(), || {
+            checks += 1;
+            checks >= 5
+        }).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        let partial = fs::read(&dst).unwrap();
+        assert!(partial.len() >= 17 && partial.len() < bytes.len());
+        assert_eq!(partial, bytes[..partial.len()]);
+        assert_eq!(binding.append_verified(&mut source, &mut stage, &volume(), || false).unwrap(), bytes.len() as u64);
+        assert_eq!(fs::read(&dst).unwrap(), bytes);
     }
 
     #[test]
