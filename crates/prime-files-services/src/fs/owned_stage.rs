@@ -205,8 +205,14 @@ impl ResumeBinding {
     #[cfg(target_os = "linux")]
     pub fn resume_linux(&self, source: &mut File, stage: &mut OwnedStage, host: &str,
         should_stop: impl FnMut() -> bool) -> io::Result<u64> {
+        self.resume_linux_progress(source, stage, host, should_stop, |_,_| {})
+    }
+
+    #[cfg(target_os = "linux")]
+    fn resume_linux_progress(&self, source: &mut File, stage: &mut OwnedStage, host: &str,
+        should_stop: impl FnMut() -> bool, progress: impl FnMut(u64,u64)) -> io::Result<u64> {
         let current = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
-        let bytes = self.append_verified(source, stage, &current, should_stop)?;
+        let bytes = self.append_verified_progress(source, stage, &current, should_stop, progress)?;
         let after = super::transfer_admission::observe_linux_attachment(&stage.file, host)?;
         if compare_volume(&current, &after) != VolumeRelation::SameAttachment {
             return Err(invalid("attachment changed during resume"));
@@ -218,13 +224,21 @@ impl ResumeBinding {
     // stage against the still-bound source. No truncation or destination
     // publication. A cancelled copy retains only its actual partial data,
     // whose prefix is verified afresh on a subsequent attempt.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(test)]
     fn append_verified(&self, source: &mut File, stage: &mut OwnedStage,
-        volume: &VolumeObservation, mut should_stop: impl FnMut() -> bool) -> io::Result<u64> {
+        volume: &VolumeObservation, should_stop: impl FnMut() -> bool) -> io::Result<u64> {
+        self.append_verified_progress(source, stage, volume, should_stop, |_,_| {})
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn append_verified_progress(&self, source: &mut File, stage: &mut OwnedStage,
+        volume: &VolumeObservation, mut should_stop: impl FnMut() -> bool,
+        mut progress: impl FnMut(u64,u64)) -> io::Result<u64> {
         use std::io::{Read, Write};
         use super::verified_resume::VERIFY_BLOCK_BYTES;
         let offset = self.verify(source, stage, volume, &mut should_stop)?;
         let mut remaining = self.source.length - offset;
+        progress(offset, self.source.length);
         if remaining != 0 {
             let mut buffer = vec![0u8; VERIFY_BLOCK_BYTES];
             while remaining != 0 {
@@ -236,6 +250,7 @@ impl ResumeBinding {
                 source.read_exact(&mut buffer[..count])?;
                 stage.file.write_all(&buffer[..count])?;
                 remaining -= count as u64;
+                progress(self.source.length - remaining, self.source.length);
             }
         }
         stage.file.sync_all()?;
@@ -506,7 +521,15 @@ pub fn prepare_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
 #[cfg(target_os = "linux")]
 pub fn continue_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
     source: &mut File, destination: &File, name: &std::ffi::OsStr,
-    host: &str, mut should_pause: impl FnMut() -> bool) -> io::Result<CopyJobOutcome> {
+    host: &str, should_pause: impl FnMut() -> bool) -> io::Result<CopyJobOutcome> {
+    continue_copy_linux_progress(store,id,source,destination,name,host,should_pause,|_,_| {})
+}
+
+#[cfg(target_os = "linux")]
+fn continue_copy_linux_progress(store: &dyn prime_files_store::KvStore, id: &str,
+    source: &mut File, destination: &File, name: &std::ffi::OsStr,
+    host: &str, mut should_pause: impl FnMut() -> bool,
+    progress: impl FnMut(u64,u64)) -> io::Result<CopyJobOutcome> {
     use rustix::fs::AtFlags;
     use super::transfer_admission::observe_linux_attachment;
     let dir_name = copy_stage_dir_name(id)?;
@@ -531,7 +554,7 @@ pub fn continue_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
     if identity(&file)? != b.stage { return Err(invalid("copy stage changed")); }
     file.try_lock().map_err(io::Error::from)?;
     let mut stage = OwnedStage { file };
-    match b.resume_linux(source,&mut stage,host,&mut should_pause) {
+    match b.resume_linux_progress(source,&mut stage,host,&mut should_pause,progress) {
         Err(e) if e.kind()==io::ErrorKind::Interrupted => return Ok(CopyJobOutcome::Paused),
         Err(e) => return Err(e),
         Ok(_) => (),
@@ -560,6 +583,38 @@ pub fn continue_copy_linux(store: &dyn prime_files_store::KvStore, id: &str,
         Ok(()) => CopyJobOutcome::Published,
         Err(e) => CopyJobOutcome::PublishedNeedsAttention(e),
     })
+}
+
+#[cfg(target_os = "linux")]
+fn open_copy_paths<'a>(src: &Path, dst: &'a Path) -> io::Result<(File,File,&'a std::ffi::OsStr)> {
+    let name=dst.file_name().ok_or_else(||invalid("missing destination leaf"))?;
+    leaf_bytes(name)?;
+    let parent=dst.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let source=File::from(fs::open(src,OFlags::RDONLY|OFlags::NOFOLLOW|OFlags::NONBLOCK|OFlags::CLOEXEC,Mode::empty())?);
+    source_version(&source)?;
+    let destination=File::from(fs::open(parent,OFlags::RDONLY|OFlags::DIRECTORY|OFlags::CLOEXEC,Mode::empty())?);
+    Ok((source,destination,name))
+}
+
+/// Prepare one explicit path-based copy with the existing store and file-size
+/// preflight. Source and destination are independently opened as real handles.
+#[cfg(target_os = "linux")]
+pub fn prepare_copy_path_linux(store: &dyn prime_files_store::KvStore,id:&str,
+    src:&Path,dst:&Path,host:&str) -> io::Result<()> {
+    let (source,destination,name)=open_copy_paths(src,dst)?;
+    super::transfer_admission::preflight_large_copy(source.metadata()?.len(),dst)?;
+    prepare_copy_linux(store,id,&source,&destination,name,host)
+}
+
+/// Resume the exact prepared copy from the actual selected source/target.
+/// Reports real verified/written bytes through the existing transfer tracker.
+#[cfg(target_os = "linux")]
+pub fn continue_copy_path_linux(store:&dyn prime_files_store::KvStore,id:&str,
+    src:&Path,dst:&Path,host:&str,should_pause:impl FnMut()->bool) -> io::Result<CopyJobOutcome> {
+    let (mut source,destination,name)=open_copy_paths(src,dst)?;
+    let transfer=super::ops::transfers::Transfer::start(dst);
+    continue_copy_linux_progress(store,id,&mut source,&destination,name,host,should_pause,
+        |copied,total|transfer.update(copied,total))
 }
 
 #[cfg(test)]
@@ -894,6 +949,32 @@ mod tests {
         assert_eq!(fs::read(&source_path).unwrap(),bytes);
         assert!(!d.path().join("destination/.prime-files-resume-job_fixture").exists());
         assert!(ResumeBinding::recover(&store,"job_fixture").unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires actual local UUID-backed filesystem"]
+    fn copy_job_uses_existing_native_transfer_progress() {
+        use prime_files_store::{RedbKvStore, StoreLogConfig};
+        use super::super::ops::transfers;
+        let d=tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let src=d.path().join("source");
+        let dst=d.path().join("final");
+        let bytes=vec![37; 800_003];
+        fs::write(&src,&bytes).unwrap();
+        let store=RedbKvStore::open_in_memory(&StoreLogConfig::default()).unwrap();
+        prepare_copy_path_linux(&store,"progress_fixture",&src,&dst,"local-proof").unwrap();
+        let mut seen=Vec::new();
+        let result=continue_copy_path_linux(&store,"progress_fixture",&src,&dst,"local-proof",||{
+            if let Some(p)=transfers::progress(&dst) {seen.push(p)}
+            false
+        }).unwrap();
+        assert!(matches!(result,CopyJobOutcome::Published));
+        assert!(seen.iter().any(|&(done,total)| done>0 && done<total && total==bytes.len() as u64));
+        assert!(seen.contains(&(bytes.len() as u64,bytes.len() as u64)));
+        assert!(seen.windows(2).all(|w|w[0].0<=w[1].0));
+        assert!(transfers::progress(&dst).is_none());
+        assert_eq!(fs::read(dst).unwrap(),bytes);
     }
 
     #[test]
