@@ -300,6 +300,7 @@ pub struct SettingsPage {
     // The config last applied by the root; what every control reads.
     config: Config,
     glass_slider: Entity<gpui_component::slider::SliderState>,
+    glass_save: Option<gpui::Task<()>>,
     // The outcome of the last file operation, and whether it was an error.
     status: Option<(String, bool)>,
     // "Restaurar padrão" asks for a second click before replacing the file.
@@ -408,6 +409,7 @@ impl SettingsPage {
             section: SettingsSection::General,
             config: Config::default(),
             glass_slider: Self::make_glass_slider(45,cx),
+            glass_save: None,
             status: None,
             confirm_reset: false,
             default_explorer: None,
@@ -900,15 +902,22 @@ impl SettingsPage {
         cx.subscribe(&slider,|page,_,event:&SliderEvent,cx|{
             if let SliderEvent::Change(SliderValue::Single(v))=event {
                 let percent=v.round().clamp(0.,85.) as u8;
-                page.write("theme","glass_transparency",percent.to_string(),cx);
+                // Keep live drag feedback cheap, save only the settled value.
                 theme::set_glass_transparency(percent);cx.refresh_windows();
+                page.glass_save=Some(cx.spawn(async move|this:gpui::WeakEntity<Self>,cx|{
+                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                    this.update(cx,|page,cx|{
+                        page.write("theme","glass_transparency",percent.to_string(),cx);
+                        page.glass_save=None;
+                    }).log_err();
+                }));
             }
         }).detach();
         slider
     }
 
     pub fn set_config(&mut self, config: Config, cx: &mut Context<Self>) {
-        if self.glass_slider.read(cx).value()!=gpui_component::slider::SliderValue::Single(f32::from(config.theme.glass_transparency)) {
+        if self.glass_save.is_none() && self.glass_slider.read(cx).value()!=gpui_component::slider::SliderValue::Single(f32::from(config.theme.glass_transparency)) {
             self.glass_slider=Self::make_glass_slider(config.theme.glass_transparency,cx);
         }
         self.config = config;
