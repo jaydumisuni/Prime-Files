@@ -4344,24 +4344,32 @@ async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mu
     let nested = folder.join("nested-hit.txt");
     std::fs::write(&nested, "real nested preview").unwrap();
     let nested_text = nested.to_string_lossy().into_owned();
-    let window = open_pane_at(cx, dir.path());
-    cx.background_executor.timer(Duration::from_millis(50)).await;
-    cx.run_until_parked();
+    let saved_text = std::fs::read_to_string(&nested).unwrap();
+    let window = new_explorer(cx);
+    window.update(cx, |pane, _, _| {
+        // This regression exercises listing/preview ownership, not background
+        // folder discovery (covered separately). Seed the actual root item.
+        pane.cwd = dir.path().to_string_lossy().into_owned();
+        let mut item = file("visible-folder", "dir", 0);
+        item.path = folder.to_string_lossy().into_owned();
+        pane.entries = vec![Arc::new(item)];
+        pane.apply_filter();
+    }).unwrap();
 
-    // A clean nested hit disappears from the restored root, as must its
-    // preview. A dirty or saving editor, however, retains its entity.
+    // Initialize the same real GPUI PreviewEditor synchronously as
+    // apply_preview_outcome does, avoiding worker timing in this policy test.
     for (dirty, saving) in [(false, false), (true, false), (false, true)] {
         window.update(cx, |pane, window, cx| {
-            pane.preview_dirty = false;
-            pane.preview_saving = false;
+            pane.clear_preview(cx);
+            pane.preview_back.clear();
             set_recursive_hit(pane, &nested, "file");
-            pane.open_preview(nested_text.clone(), window, cx);
-        }).unwrap();
-        // Follow the existing real text preview test's clock/worker pattern.
-        cx.background_executor.timer(Duration::from_millis(50)).await;
-        cx.run_until_parked();
-        window.update(cx, |pane, _, cx| {
-            let editor = pane.preview_editor.clone().expect("real text editor loaded");
+            let editor = cx.new(|cx| super::view::preview::editor::PreviewEditor::new(window, cx));
+            let editor_text = if dirty { "unsaved edit".to_string() } else { saved_text.clone() };
+            editor.update(cx, |editor, cx| editor.set_text(editor_text.clone(), window, cx));
+            pane.preview_editor = Some(editor.clone());
+            pane.preview_path = Some(nested_text.clone());
+            pane.preview_text = Some(saved_text.clone());
+            pane.preview_saveable = true;
             pane.preview_dirty = dirty;
             pane.preview_saving = saving;
             pane.search_subfolders(String::new(), cx);
@@ -4373,6 +4381,7 @@ async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mu
             if dirty || saving {
                 assert_eq!(pane.preview_path.as_deref(), Some(nested_text.as_str()));
                 assert_eq!(pane.preview_editor.as_ref().unwrap().entity_id(), editor.entity_id());
+                assert_eq!(editor.read(cx).text(cx),editor_text);
                 assert_eq!(pane.preview_dirty, dirty);
                 assert_eq!(pane.preview_saving, saving);
             } else {
@@ -4384,17 +4393,19 @@ async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mu
 
     // The visible folder owns its independent preview's Back history.
     window.update(cx, |pane, window, cx| {
-        pane.preview_dirty = false;
+        pane.clear_preview(cx);
         pane.preview_saving = false;
         set_recursive_hit(pane, &folder, "dir");
-        pane.open_preview(folder.to_string_lossy().into_owned(), window, cx);
-        pane.preview_into(nested_text.clone(), window, cx);
-    }).unwrap();
-    cx.run_until_parked();
-    window.update(cx, |pane, _, cx| {
+        let editor = cx.new(|cx| super::view::preview::editor::PreviewEditor::new(window,cx));
+        editor.update(cx, |editor,cx| editor.set_text(saved_text.clone(),window,cx));
+        pane.preview_editor = Some(editor.clone());
+        pane.preview_path = Some(nested_text.clone());
+        pane.preview_back = vec![folder.to_string_lossy().into_owned()];
         pane.search_subfolders(String::new(), cx);
         assert_eq!(pane.preview_path.as_deref(), Some(nested_text.as_str()));
         assert_eq!(pane.preview_back, vec![folder.to_string_lossy().into_owned()]);
+        assert_eq!(pane.preview_editor.as_ref().unwrap().entity_id(),editor.entity_id());
+        assert_eq!(editor.read(cx).text(cx),saved_text);
     }).unwrap();
     assert_eq!(std::fs::read_to_string(&nested).unwrap(), "real nested preview");
 }

@@ -237,8 +237,15 @@ pub(crate) fn read_archive(path: &Path) -> Result<PreviewListing, String> {
             }
             parse_seven_zip(&String::from_utf8_lossy(&output.stdout))
         }
+        #[cfg(not(windows))]
+        None if path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("rar")) => {
+            let rar=find_posix_tool(&["unrar"]).ok_or("RAR decoder unavailable")?;
+            let output=hidden_command(&rar).args(["lt","-c-","-p-","-cfg-","-@","--"]).arg(path).output().map_err(|e|e.to_string())?;
+            if !output.status.success(){return Err(format!("RAR listing failed: {}",output.status));}
+            parse_rar_listing(&String::from_utf8(output.stdout).map_err(|_|"Invalid archive encoding")?)?
+        }
         None => {
-            let output = hidden_command(Path::new(r"C:\Windows\System32\tar.exe"))
+            let output = hidden_command(&native_tar())
                 .arg("-tvf")
                 .arg(path)
                 .output()
@@ -246,7 +253,11 @@ pub(crate) fn read_archive(path: &Path) -> Result<PreviewListing, String> {
             if !output.status.success() {
                 return Err(ansi_to_string(&output.stderr).trim().to_string());
             }
-            parse_tar_listing(&ansi_to_string(&output.stdout))
+            let text=ansi_to_string(&output.stdout);
+            #[cfg(windows)]
+            {parse_tar_listing(&text)}
+            #[cfg(not(windows))]
+            {parse_safe_tar_listing(&text)?}
         }
     };
     Ok(archive_tree(entries, path))
@@ -254,6 +265,10 @@ pub(crate) fn read_archive(path: &Path) -> Result<PreviewListing, String> {
 
 // 7-Zip's console program, where its installer puts it or on the PATH.
 fn seven_zip() -> Option<std::path::PathBuf> {
+    #[cfg(not(windows))]
+    { return find_posix_tool(&["7zz", "7z", "7za"]); }
+    #[cfg(windows)]
+    {
     let installed = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .iter()
         .filter_map(std::env::var_os)
@@ -262,6 +277,22 @@ fn seven_zip() -> Option<std::path::PathBuf> {
         .map(|paths| std::env::split_paths(&paths).map(|dir| dir.join("7z.exe")).collect::<Vec<_>>())
         .unwrap_or_default();
     installed.chain(on_path).find(|candidate| candidate.is_file())
+    }
+}
+
+#[cfg(not(windows))]
+fn find_posix_tool(names: &[&str]) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths).flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+fn native_tar() -> PathBuf {
+    #[cfg(windows)]
+    { PathBuf::from(r"C:\Windows\System32\tar.exe") }
+    #[cfg(not(windows))]
+    { find_posix_tool(&["bsdtar", "tar"]).unwrap_or_else(|| PathBuf::from("tar")) }
 }
 
 // A console program run without flashing a console window over the app.
@@ -537,7 +568,7 @@ fn extract_zip(archive: &Path, member: &str, is_dir: bool, target: &Path) -> Res
             .index_for_name(member)
             .or_else(|| (0..zip.len()).find(|&index| name_of(&zip, index).as_deref() == Some(member)))
             .ok_or_else(|| format!("O item {member} não foi encontrado no ZIP"))?;
-        return write_zip_entry(&mut zip, index, target);
+        return write_zip_entry(&mut zip, index, target, false);
     }
     // The whole archive: every entry, under its own path.
     let prefix = if member.is_empty() { String::new() } else { format!("{}/", member.trim_end_matches('/')) };
@@ -549,7 +580,7 @@ fn extract_zip(archive: &Path, member: &str, is_dir: bool, target: &Path) -> Res
         })
         .collect::<Result<_, _>>()?;
     for (index, relative) in inside {
-        write_zip_entry(&mut zip, index, &target.join(relative))?;
+        write_zip_entry(&mut zip, index, &target.join(relative), false)?;
     }
     Ok(())
 }
@@ -560,6 +591,7 @@ fn write_zip_entry<R: std::io::Read + std::io::Seek>(
     zip: &mut zip::ZipArchive<R>,
     index: usize,
     out: &Path,
+    exclusive: bool,
 ) -> Result<(), String> {
     use std::io::Write as _;
     let entry = zip.by_index_raw(index).map_err(|error| error.to_string())?;
@@ -580,7 +612,9 @@ fn write_zip_entry<R: std::io::Read + std::io::Seek>(
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let file = std::fs::File::create(out).map_err(|error| error.to_string())?;
+    let file = if exclusive {
+        std::fs::OpenOptions::new().create_new(true).write(true).open(out)
+    } else { std::fs::File::create(out) }.map_err(|error| error.to_string())?;
     // A large buffer: written in 8 KiB pieces, a 1 GB video is 130 000 writes.
     let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
     let mut checked = flate2::CrcReader::new(&mut reader);
@@ -623,9 +657,9 @@ fn extract_with_tool(stage: &DragStage, archive: &Path, member: &str, is_dir: bo
         }
         return Ok(());
     }
-    let tar = Path::new(r"C:\Windows\System32\tar.exe");
+    let tar = native_tar();
     if is_dir {
-        let output = hidden_command(tar)
+        let output = hidden_command(&tar)
             .arg("-xf")
             .arg(archive)
             .arg("-C")
@@ -641,7 +675,7 @@ fn extract_with_tool(stage: &DragStage, archive: &Path, member: &str, is_dir: bo
     }
     // `tar` has no "without its path", so the file comes out on stdout.
     let file = std::fs::File::create(&stage.target).map_err(|error| error.to_string())?;
-    let output = hidden_command(tar)
+    let output = hidden_command(&tar)
         .arg("-xOf")
         .arg(archive)
         .arg("--")
@@ -673,7 +707,7 @@ fn extract_all_with_tool(archive: &Path, target: &Path) -> Result<(), String> {
         }
         return Ok(());
     }
-    let output = hidden_command(Path::new(r"C:\Windows\System32\tar.exe"))
+    let output = hidden_command(&native_tar())
         .arg("-xf")
         .arg(archive)
         .arg("-C")
@@ -684,6 +718,236 @@ fn extract_all_with_tool(archive: &Path, target: &Path) -> Result<(), String> {
         return Err(ansi_to_string(&output.stderr).trim().to_string());
     }
     Ok(())
+}
+
+/// Explicit extraction is staged next to the archive and published only
+/// through the existing no-replace file operation, never directly over files.
+#[allow(clippy::disallowed_methods)]
+pub(crate) fn extract_archive_to_folder(archive: &Path, named: bool) -> Result<(), String> {
+    use prime_files_services::fs::ops;
+    if !archive.is_absolute() || !archive.is_file() {
+        return Err("Archive is not a local file".into());
+    }
+    let parent = archive.parent().ok_or("Archive has no parent")?;
+    let stage = new_extract_directory(parent)?;
+    let target = stage.join("contents");
+    let result = (|| {
+        std::fs::create_dir(&target).map_err(|e|e.to_string())?;
+        if archive.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+            // A corrupt or unsafe native member is not an invitation to try a
+            // less restrictive external extractor.
+            extract_zip_for_publish(archive,&target)?;
+        } else {
+            extract_external_regular_files(archive,&target)?;
+        }
+        let sources = if named {
+            vec![(target.clone(),parent.join(archive_folder_name(archive)))]
+        } else {
+            std::fs::read_dir(&target).map_err(|e|e.to_string())?
+                .map(|entry| entry.map(|entry|(entry.path(),parent.join(entry.file_name()))))
+                .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
+        };
+        // Check all names before publishing. The no-replace operation also
+        // guards against a name claimed after this preflight.
+        for (_,dst) in &sources {
+            if ops::would_conflict(dst) {
+                return Err(format!("Destination already exists: {}",dst.display()));
+            }
+        }
+        for (src,dst) in sources {
+            if let Err(failure)=ops::move_path_no_replace(&src,&dst) {
+                let _=failure.discard_partial_destination(&dst);
+                return Err(format!("{}: {failure}",dst.display()));
+            }
+        }
+        Ok(())
+    })();
+    let _=std::fs::remove_dir_all(&stage);
+    result
+}
+
+fn new_extract_directory(parent:&Path)->Result<PathBuf,String> {
+    static NEXT: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+    let mut builder=std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    loop {
+        let nonce=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let stage=parent.join(format!(".prime-extract-{}-{nonce}",std::process::id()));
+        match builder.create(&stage) {
+            Ok(())=>return Ok(stage),
+            Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(error)=>return Err(error.to_string()),
+        }
+    }
+}
+
+fn extract_zip_for_publish(archive: &Path,target:&Path) -> Result<(),String> {
+    let mut zip=zip::ZipArchive::new(std::fs::File::open(archive).map_err(|e|e.to_string())?)
+        .map_err(|e|e.to_string())?;
+    let mut seen=std::collections::HashSet::new();
+    for index in 0..zip.len() {
+        let entry=zip.by_index_raw(index).map_err(|e|e.to_string())?;
+        let name=entry.name().trim_end_matches('/');
+        let path=publish_member_path(name)?;
+        if !seen.insert(path.clone()) {return Err("Duplicate archive member".into());}
+        if entry.unix_mode().is_some_and(|mode| {
+            let kind=mode&0o170000;
+            kind != 0 && kind != 0o100000 && kind != 0o040000
+        }) {return Err("Archive contains a link or special file".into());}
+        drop(entry);
+        write_zip_entry(&mut zip,index,&target.join(path),true)?;
+    }
+    Ok(())
+}
+
+fn publish_member_path(name:&str)->Result<PathBuf,String> {
+    let path=safe_archive_path(name)?;
+    for part in name.replace('\\',"/").split('/') {
+        // Prevent Windows device names, lossy aliases, wildcards, and
+        // external archive-tool argument interpretation on every platform.
+        let stem=part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+        if part.ends_with(['.',' ']) || part.chars().any(|c| c.is_control() || "<>|\"?*".contains(c))
+            || matches!(stem.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"COM1"|"COM2"|"COM3"|"COM4"|"COM5"|"COM6"|"COM7"|"COM8"|"COM9"|"COM¹"|"COM²"|"COM³"|"LPT¹"|"LPT²"|"LPT³"|"LPT1"|"LPT2"|"LPT3"|"LPT4"|"LPT5"|"LPT6"|"LPT7"|"LPT8"|"LPT9") {
+            return Err("Unsafe archive member name".into());
+        }
+    }
+    Ok(path)
+}
+
+/// Per-member streaming gives the external decoder no destination path. It
+/// cannot create links or write through a member-controlled symlink. Listing
+/// failures, unknown entry types and missing codecs are surfaced as errors.
+#[allow(clippy::disallowed_methods)]
+fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String> {
+    enum Tool { Seven(PathBuf), Tar(PathBuf), Rar(PathBuf) }
+    let seven=seven_zip();
+    let tool=if let Some(seven)=seven { Tool::Seven(seven) } else {
+        let fallback=Tool::Tar(native_tar());
+        #[cfg(not(windows))]
+        let fallback=if archive.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("rar")) {
+            let rar=find_posix_tool(&["unrar"]).ok_or("RAR decoder unavailable; install a supported archive reader")?;
+            Tool::Rar(rar)
+        } else {fallback};
+        fallback
+    };
+    let listing=match &tool {
+        Tool::Seven(program)=>hidden_command(program).args(["l","-slt","-sccUTF-8","-p","--"]).arg(archive).output(),
+        Tool::Tar(program)=>hidden_command(program).arg("-tvf").arg(archive).env("LC_ALL","C").output(),
+        Tool::Rar(program)=>hidden_command(program).args(["lt","-c-","-p-","-cfg-","-@","--"]).arg(archive).output(),
+    }.map_err(|e|e.to_string())?;
+    if !listing.status.success() {return Err(format!("Archive listing failed: {} {}",listing.status,String::from_utf8_lossy(&listing.stderr)));}
+    let text=match &tool {
+        Tool::Seven(_)|Tool::Rar(_)=>String::from_utf8(listing.stdout).map_err(|_|"Invalid archive directory encoding")?,
+        Tool::Tar(_)=>ansi_to_string(&listing.stdout),
+    };
+    let entries=match &tool {
+        Tool::Seven(_)=>{
+            if text.lines().any(|line| line.starts_with("Symbolic Link =") || line.starts_with("Hard Link =")
+                || line.starts_with("Attributes =") && line.split_whitespace().any(|value|value.starts_with('l') && value.len()>=10)) {
+                return Err("Archive contains a link or special file".into());
+            }
+            parse_seven_zip(&text)
+        }
+        Tool::Tar(_)=>parse_safe_tar_listing(&text)?,
+        Tool::Rar(_)=>parse_rar_listing(&text)?,
+    };
+    if entries.is_empty() {return Err("Archive has no readable members".into());}
+    let mut seen=std::collections::HashSet::new();
+    for (raw,is_dir,size) in entries {
+        // GNU tar commonly records an explicit "." directory as archive root.
+        if is_dir && matches!(raw.as_str(),"."|"./") {continue;}
+        let member=raw.strip_prefix("./").unwrap_or(&raw).trim_end_matches('/');
+        let name=publish_member_path(member)?;
+        if !seen.insert(name.clone()) {return Err("Duplicate archive member".into());}
+        let output=target.join(name);
+        if is_dir {
+            std::fs::create_dir_all(output).map_err(|e|e.to_string())?;
+            continue;
+        }
+        if let Some(dir)=output.parent() {std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
+        let file=std::fs::OpenOptions::new().create_new(true).write(true).open(&output).map_err(|e|e.to_string())?;
+        let mut command=match &tool {
+            Tool::Seven(program)=>{
+                let mut command=hidden_command(program);
+                command.args(["x","-so","-p","-spd","-bsp0","--"]).arg(archive).arg(&raw);
+                command
+            }
+            Tool::Tar(program)=>{
+                let mut command=hidden_command(program);
+                command.arg("-xOf").arg(archive).arg("--").arg(&raw);
+                command
+            }
+            Tool::Rar(program)=>{
+                let mut command=hidden_command(program);
+                command.args(["p","-inul","-p-","-cfg-","-@","--"]).arg(archive).arg(&raw);
+                command
+            }
+        };
+        let response=command.stdout(file).stderr(std::process::Stdio::piped()).output().map_err(|e|e.to_string())?;
+        if !response.status.success(){return Err(format!("Archive member {raw}: {} {}",response.status,String::from_utf8_lossy(&response.stderr)));}
+        if std::fs::metadata(&output).map_err(|e|e.to_string())?.len()!=size {
+            return Err(format!("Archive member {raw}: decoded size differs from directory"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_safe_tar_listing(text:&str)->Result<Vec<(String,bool,u64)>,String> {
+    let mut result=Vec::new();
+    for line in text.lines() {
+        let line=line.trim_end_matches('\r');
+        if line.is_empty(){continue;}
+        let mode=line.as_bytes().first().copied().unwrap_or_default();
+        if !matches!(mode,b'-'|b'd'){return Err("Archive contains a link or special file".into());}
+        // GNU tar: mode owner/group bytes date time name. Windows bsdtar:
+        // mode links owner group bytes month day time/year name.
+        let count=if line.split_whitespace().nth(1).is_some_and(|field|field.contains('/')) {5} else {8};
+        let mut rest=line;
+        let mut fields=Vec::new();
+        for _ in 0..count {
+            rest=rest.trim_start();
+            let end=rest.find(char::is_whitespace).ok_or("Unknown tar directory format")?;
+            fields.push(&rest[..end]);
+            rest=&rest[end..];
+        }
+        let size=fields[if count==5 {2}else{4}].parse().map_err(|_|"Unknown tar member size")?;
+        let name=rest.strip_prefix(' ').ok_or("Unknown tar member name")?.to_string();
+        if name.contains('\\') {return Err("Escaped tar member name is not supported safely".into());}
+        result.push((name,mode==b'd',size));
+    }
+    Ok(result)
+}
+
+fn parse_rar_listing(text:&str)->Result<Vec<(String,bool,u64)>,String> {
+    let mut name=None;
+    let mut kind=None;
+    let mut result=Vec::new();
+    for line in text.lines() {
+        let line=line.trim_start();
+        if let Some(value)=line.strip_prefix("Name: ") {
+            if name.is_some() {return Err("Unknown RAR directory format".into());}
+            name=Some(value.to_string());
+        }
+        if let Some(value)=line.strip_prefix("Type: ") {
+            kind=Some(match value.trim() {
+                "File"=>false,
+                "Directory"=>true,
+                _=>return Err("Archive contains a link or special file".into()),
+            });
+        }
+        if let Some(value)=line.strip_prefix("Size: ") {
+            let name=name.take().ok_or("Unknown RAR directory format")?;
+            let is_dir=kind.take().ok_or("Unknown RAR directory format")?;
+            let size=value.trim().parse().map_err(|_|"Unknown RAR file size")?;
+            result.push((name,is_dir,size));
+        }
+    }
+    if name.is_some() || kind.is_some() {return Err("Unknown RAR directory format".into());}
+    Ok(result)
 }
 
 // The copies earlier drags left: the program they were dropped on has long
@@ -906,10 +1170,82 @@ mod tests {
     }
 
     #[test]
+    fn archive_menu_extracts_zip_and_preserves_existing_files() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=dir.path().join("sample.zip");
+        sample_zip(&archive);
+        extract_archive_to_folder(&archive,true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("sample/docs/sub/c.txt")).unwrap(),"gama");
+        assert!(extract_archive_to_folder(&archive,true).is_err());
+        std::fs::write(dir.path().join("top.txt"),"keep me").unwrap();
+        assert!(extract_archive_to_folder(&archive,false).is_err());
+        assert_eq!(std::fs::read_to_string(dir.path().join("top.txt")).unwrap(),"keep me");
+        assert!(!dir.path().join("docs").exists());
+        std::fs::remove_file(dir.path().join("top.txt")).unwrap();
+        extract_archive_to_folder(&archive,false).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("top.txt")).unwrap(),"topo");
+    }
+
+    #[test]
+    fn archive_menu_rejects_path_traversal_without_publishing() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=dir.path().join("bad.zip");
+        let mut writer=zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("ok.txt",options).unwrap();
+        writer.write_all(b"first").unwrap();
+        writer.start_file("../escape.txt",options).unwrap();
+        writer.write_all(b"unsafe").unwrap();
+        writer.finish().unwrap();
+        assert!(extract_archive_to_folder(&archive,false).is_err());
+        assert!(!dir.path().join("ok.txt").exists());
+        assert!(!dir.path().join("escape.txt").exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),1);
+    }
+
+    #[test]
+    fn archive_publish_rejects_unsafe_member_names() {
+        for name in ["../escape","/absolute","C:/escape","folder/CON","folder/name.","folder/a*b"] {
+            assert!(publish_member_path(name).is_err(),"{name}");
+        }
+        assert_eq!(publish_member_path("docs/a b.txt").unwrap(),Path::new("docs").join("a b.txt"));
+        assert!(parse_safe_tar_listing("lrwxrwxrwx user/group 0 2026-12-24 12:00 link -> /outside").is_err());
+        assert!(parse_rar_listing("Name: link\nType: Unix symlink\n").is_err());
+    }
+
+    #[cfg(target_os="linux")]
+    #[test]
+    fn archive_menu_extracts_real_tar_without_following_links() {
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("input");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("a b.txt"),"hello tar").unwrap();
+        let archive=dir.path().join("sample.tar");
+        assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&source).arg("a b.txt").status().unwrap().success());
+        extract_archive_to_folder(&archive,true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("sample/a b.txt")).unwrap(),"hello tar");
+    }
+
+    #[cfg(any(windows,target_os="linux"))]
+    #[test]
+    fn archive_menu_extracts_real_stored_rar() {
+        #[cfg(not(windows))]
+        if find_posix_tool(&["unrar"]).is_none() && seven_zip().is_none() {return;}
+        let dir=tempfile::tempdir().unwrap();
+        let archive=dir.path().join("sample.rar");
+        // Minimal authored RAR4 stored-data fixture with CRCs for hello.txt.
+        let hex="526172211a0700cf907300000d000000000000008e2a740080290009000000090000000317c951840000000014300900a481000068656c6c6f2e74787468656c6c6f2072617204b07b00000700";
+        let bytes=(0..hex.len()).step_by(2).map(|i|u8::from_str_radix(&hex[i..i+2],16).unwrap()).collect::<Vec<_>>();
+        std::fs::write(&archive,bytes).unwrap();
+        extract_archive_to_folder(&archive,true).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("sample/hello.txt")).unwrap(),"hello rar");
+    }
+
+    #[test]
     fn an_archive_folder_drops_every_archive_extension() {
-        assert_eq!(archive_folder_name(Path::new(r"C:\a\Fotos.zip")), "Fotos");
-        assert_eq!(archive_folder_name(Path::new(r"C:\a\codigo.tar.gz")), "codigo");
-        assert_eq!(archive_folder_name(Path::new(r"C:\a\v1.2.rar")), "v1.2");
+        assert_eq!(archive_folder_name(Path::new("Fotos.zip")), "Fotos");
+        assert_eq!(archive_folder_name(Path::new("codigo.tar.gz")), "codigo");
+        assert_eq!(archive_folder_name(Path::new("v1.2.rar")), "v1.2");
     }
 
     // Through 7-Zip, as .rar/.7z/.iso go; skipped where it is not installed.

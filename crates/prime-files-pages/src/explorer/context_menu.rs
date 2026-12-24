@@ -88,10 +88,12 @@ enum Command {
     ToggleExtensions,
     TogglePreview,
     OpenTerminalHere,
+    ExtractHere,
+    ExtractNamed,
 }
 
 impl Command {
-    const ALL: [Command; 71] = [
+    const ALL: [Command; 73] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -163,6 +165,8 @@ impl Command {
         Command::ToggleExtensions,
         Command::TogglePreview,
         Command::OpenTerminalHere,
+        Command::ExtractHere,
+        Command::ExtractNamed,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -588,6 +592,12 @@ impl ExplorerPane {
                     before.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
                 }
 
+                if paths.len()==1 && self.filtered_entries.iter().any(|entry|entry.kind=="file"&&entry.path==paths[0])
+                    && archive_extractable(&paths[0]) {
+                    let name=super::preview_listing::archive_folder_name(std::path::Path::new(&paths[0]));
+                    before.push(Entry::command(Command::ExtractHere as u32,t!("Extrair aqui")).with_icon("icons/archive.svg"));
+                    before.push(Entry::command(Command::ExtractNamed as u32,&tf!("Extrair para {folder}",folder=name)).with_icon("icons/folder-plus.svg"));
+                }
                 let mut after = Vec::new();
                 let mut windows = false;
                 for id in &menu.items {
@@ -891,6 +901,16 @@ impl ExplorerPane {
                 }
                 if matches!(choice,Choice::Own(id) if Command::from_id(id)==Some(Command::CopyPath)) {
                     if let Target::Background(path)=target {self.copy_as_text(vec![path],cx);return;}
+                }
+                if let Choice::Own(id)=choice {
+                    if let Some(command @ (Command::ExtractHere|Command::ExtractNamed))=Command::from_id(id) {
+                        if let Target::Items(paths)=target {
+                            if let [path]=paths.as_slice() {
+                                self.extract_archive(path.clone(),command==Command::ExtractNamed,cx);
+                            }
+                        }
+                        return;
+                    }
                 }
                 self.apply_menu_choice(choice, window, cx);
             },
@@ -1635,6 +1655,11 @@ impl ExplorerPane {
                 #[cfg(any(target_os="linux", windows))]
                 self.open_native_terminal(self.cwd.clone(),cx);
             }
+            Command::ExtractHere | Command::ExtractNamed => {
+                if let [path]=self.selected_paths().as_slice() {
+                    self.extract_archive(path.clone(),command==Command::ExtractNamed,cx);
+                }
+            }
             Command::TogglePreview => {self.preview_visible=!self.preview_visible;super::view::panels::remember_preview_shown(self.preview_visible,cx);cx.notify();},
             Command::PrimeDrop => crate::prime_drop::open(self.selected_paths().into_iter().map(std::path::PathBuf::from).collect(), window, cx),
             Command::ThemeGlass => self.write_config("theme", "mode", "\"glass\"".into(), cx),
@@ -1852,5 +1877,26 @@ mod tests {
             assert!((command as u32) < 0x1000);
         }
         assert_eq!(Command::from_id(0), None);
+    }
+}
+
+
+fn archive_extractable(path:&str)->bool {
+    std::path::Path::new(path).is_absolute() &&
+        (std::path::Path::new(path).extension().is_some_and(|ext|ext.eq_ignore_ascii_case("zip"))
+        || super::preview_listing::is_other_archive(path))
+}
+impl ExplorerPane {
+    fn extract_archive(&mut self,path:String,named:bool,cx:&mut Context<Self>) {
+        if !archive_extractable(&path) {return;}
+        self.set_status(StatusLevel::Info,t!("Extraindo arquivo compactado…"));
+        self.run_fs_op(1,t!("Extração concluída").to_string(),cx,move||{
+            let mut report=super::file_ops::OpReport::default();
+            if let Err(error)=super::preview_listing::extract_archive_to_folder(std::path::Path::new(&path),named) {
+                report.failed(error);
+            }
+            report
+        });
+        cx.notify();
     }
 }
