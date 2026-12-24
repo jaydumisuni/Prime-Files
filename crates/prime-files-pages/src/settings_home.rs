@@ -155,7 +155,8 @@ impl SettingsPage {
         card(t!("Tema"), None).child(
             div()
                 .flex()
-                .gap(px(10.0))
+                .flex_wrap()
+                .gap(px(6.0))
                 .child(self.theme_tile("home-theme-glass", "Prime Glass", ThemeMode::Glass, mode, cx))
                 .child(self.theme_tile("home-theme-dark", t!("Escuro"), ThemeMode::Dark, mode, cx))
                 .child(self.theme_tile("home-theme-light", t!("Claro"), ThemeMode::Light, mode, cx))
@@ -203,7 +204,7 @@ impl SettingsPage {
         div()
             .id(id)
             .flex_1()
-            .min_w(px(72.0))
+            .min_w(px(54.0))
             .flex()
             .flex_col()
             .gap(px(6.0))

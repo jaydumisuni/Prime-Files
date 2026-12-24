@@ -279,7 +279,7 @@ impl Render for PrimeDropWindow {
         let fg = 0xEEF6FF;
         let sub = 0x9BAFC7;
         let accent = theme::accent();
-        let title = place(80.,18.,298.,55.).flex().flex_col().justify_center()
+        let title = place(80.,10.,298.,55.).flex().flex_col().justify_center()
             .child(label("Prime Drop",20.,fg).font_weight(FontWeight::BOLD))
             .child(label(if enabled {"Share with nearby devices"} else {"Prime Drop is off"},10.8,sub))
             .on_mouse_down(MouseButton::Left, cx.listener(|this,_,window,_| { this.state.borrow_mut().touch(now()); window.start_window_move(); }));
@@ -287,12 +287,12 @@ impl Render for PrimeDropWindow {
             .child(div().size(px(9.)).rounded_full().bg(rgb(if enabled {0x68D7BE} else {0x748599})))
             .child(label("Visibility",11.,0xB6C5D8)).child(div().flex_1())
             .child(label(if enabled {"Nearby devices"} else {"Off"},10.8,fg))
-            .child(icon("icons/chevron-down.svg",sub,12.))
+            .when(enabled,|d| d.child(icon("icons/chevron-down.svg",sub,12.)))
             .on_click(cx.listener(|this,_,_,cx|{ this.timer_menu = !this.timer_menu; this.guide=None; this.state.borrow_mut().touch(now()); cx.notify(); }));
-        let empty = card(20.,173.,392.,120.).flex().flex_col().items_center().justify_center().gap(px(5.))
-            .child(icon("icons/wifi.svg",sub,24.))
-            .child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD))
-            .child(label(if enabled && !connected() {"Native sharing provider not connected"} else if enabled {"Waiting for nearby devices"} else {"Click the droplet to start sharing"},10.2,0x8597AF));
+        let empty = card(20.,173.,392.,120.)
+            .child(place(186.,23.,24.,24.).child(icon("icons/wifi.svg",sub,24.)))
+            .child(place(10.,50.,372.,20.).flex().items_center().justify_center().child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD)))
+            .child(place(10.,68.,372.,20.).flex().items_center().justify_center().child(label(if enabled && !connected() {"Native sharing provider not connected"} else if enabled {"Waiting for nearby devices"} else {"Click the droplet to start sharing"},10.2,0x8597AF)));
         let devices = if enabled && !peers.is_empty() {
             place(20.,173.,392.,120.).id("prime-drop-peers").overflow_y_scroll().flex().flex_col().gap(px(8.)).children(peers.iter().enumerate().map(|(i,peer)| {
                 let id=peer.id.clone(); let paths=queued.clone();
@@ -304,14 +304,16 @@ impl Render for PrimeDropWindow {
                     .on_click(move |_,_,_| { if !paths.is_empty(){ command(DropCommand::Send{peer_id:id.clone(),paths:paths.clone()}); } })
             })).into_any_element()
         }else{empty.into_any_element()};
-        let area = card(20.,309.,392.,79.).id("prime-drop-send-area").border_dashed().border_color(rgba(0x83AFE099))
+        let area = place(20.,309.,392.,79.).id("prime-drop-send-area")
+            .when(!enabled && count==0, |d|d.opacity(0.4))
+            .child(place(0.,0.,392.,79.).child(img("prime-drop/send-border.png").size_full()))
             .drag_over::<ExternalPaths>(|style,_,window,_| { window.set_file_drop_effect(FileDropEffect::Copy); style.bg(rgb(0x243B58)) })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.state.borrow_mut().add_paths(paths.paths().iter().cloned(),now());
                 this.queue_open=true; cx.notify();
             }))
-            .child(place(18.,20.,38.,38.).flex().items_center().justify_center().child(icon("icons/folder-plus.svg",0xA4C5F3,32.)))
-            .child(place(67.,15.,198.,44.).flex().flex_col().justify_center()
+            .child(place(18.,20.,38.,38.).flex().items_center().justify_center().child(icon("icons/prime-drop-folder.svg",0xA4C5F3,34.)))
+            .child(place(67.,11.,198.,44.).flex().flex_col().justify_center()
                 .child(label(if let Some(t)=sending_active {format!("Sending {} files",t.names.len())} else if count==0 {"Drop files here".to_string()} else if count==1 {"1 file ready".to_string()} else {format!("{count} files ready")},12.4,fg).font_weight(FontWeight::SEMIBOLD))
                 .child(label(if let Some(t)=sending_active {format!("To {}",t.peer_name)} else if count==0 {"or choose what to share".into()} else {"Choose a nearby device".into()},10.3,sub)))
             .when(sending_active.is_none(),|d|d.child(place(275.,22.,101.,34.).id("prime-drop-add").rounded(px(10.)).border_1().border_color(rgba(0xB2BAFF59))
@@ -325,7 +327,7 @@ impl Render for PrimeDropWindow {
             .on_click(cx.listener(|this,_,_,cx| { this.guide=if this.guide.is_some(){None}else{Some(Guide::AirDrop)}; this.timer_menu=false; this.state.borrow_mut().touch(now()); cx.notify(); }));
         let mut root = div().size_full().relative().rounded(px(25.)).border_1().border_color(rgba(0x83AFE093))
             .bg(surface()).font_family("DejaVu Sans").text_color(rgb(fg))
-            .when(theme::is_glass() && accent == theme::palette_accent(), |root| root.child(place(0.,0.,432.,432.).child(img("prime-drop/glass-background.png").size_full())))
+            .when(theme::is_glass(), |root| root.child(place(0.,0.,432.,432.).child(img("prime-drop/glass-background.png").size_full())))
             .on_mouse_move(cx.listener(move |this,event:&MouseMoveEvent,_,cx| {
                 this.state.borrow_mut().touch(now());
                 let p=event.position;
@@ -347,7 +349,7 @@ impl Render for PrimeDropWindow {
                 .child(icon("icons/close.svg",0xB3C3D6,12.)).on_click(cx.listener(|this,_,window,_|this.hide(window))))
             .child(place(20.,83.,392.,1.).bg(rgba(0xD1E0FD20)))
             .child(visibility)
-            .child(place(21.,150.,250.,22.).flex().items_center().child(label("Nearby devices",11.6,0xCBD8E6).font_weight(FontWeight::SEMIBOLD)))
+            .child(place(21.,145.,250.,22.).flex().items_center().child(label("Nearby devices",11.6,0xCBD8E6).font_weight(FontWeight::SEMIBOLD)))
             .child(place(379.,146.,22.,22.).id("prime-drop-refresh").cursor_pointer().flex().items_center().justify_center().child(icon("icons/refresh-cw.svg",0x83CDE5,15.)).on_click(|_,_,_|{command(DropCommand::Refresh);}))
             .child(devices).child(area).child(footer);
         if self.timer_menu {
