@@ -1,0 +1,65 @@
+name: Prime Files Linux preview package
+on:
+  push:
+    branches: [release/linux-preview-owner-20261224]
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: cecfb657a96ab53ac0818f2a3c4c323b12fc264c
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Preserve packaging scripts and pin exact application source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA" || git fetch --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          cp -a installer/linux "$RUNNER_TEMP/prime-files-packaging"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libasound2-dev desktop-file-utils
+      - name: Build optimized native application
+        run: |
+          rustc --version
+          df -h
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/usr/src/prime-files --remap-path-prefix=$HOME/.cargo=/usr/src/rust-deps"
+          cargo build --locked --profile dist -p prime-files --bin prime-files
+      - name: Make and verify Linux package
+        run: |
+          stage="$RUNNER_TEMP/prime-files-dist/prime-files-linux-x86_64"
+          mkdir -p "$stage"
+          strip --strip-all -o "$stage/prime-files" target/dist/prime-files
+          cp assets/icon/prime-files.png "$stage/"
+          cp LICENSE "$stage/"
+          cp "$RUNNER_TEMP/prime-files-packaging/"{install.sh,prime-files.desktop,README.txt} "$stage/"
+          printf '%s\n' "$SOURCE_SHA" > "$stage/SOURCE.txt"
+          chmod 755 "$stage/prime-files" "$stage/install.sh"
+          desktop-file-validate "$stage/prime-files.desktop"
+          file "$stage/prime-files"
+          ldd "$stage/prime-files" | tee "$RUNNER_TEMP/linked.txt"
+          ! grep -q 'not found' "$RUNNER_TEMP/linked.txt"
+          (cd "$stage" && sha256sum prime-files prime-files.png prime-files.desktop install.sh LICENSE README.txt SOURCE.txt > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          archive=Prime-Files-0.3.14-linux-x86_64-preview.tar.gz
+          tar -C "$RUNNER_TEMP/prime-files-dist" -czf "$RUNNER_TEMP/$archive" prime-files-linux-x86_64
+          (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
+          tmp=$(mktemp -d)
+          tar -xf "$RUNNER_TEMP/$archive" -C "$tmp"
+          mkdir -p "$tmp/home"
+          HOME="$tmp/home" XDG_DATA_HOME="$tmp/home/.local/share" "$tmp/prime-files-linux-x86_64/install.sh"
+          cmp "$tmp/prime-files-linux-x86_64/prime-files" "$tmp/home/.local/bin/prime-files"
+      - name: Upload release assets to draft for physical runtime verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=Prime-Files-0.3.14-linux-x86_64-preview.tar.gz
+          gh release create prime-files-linux-preview-20261224-owner --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --title "Prime Files 0.3.14 - Linux Preview" --draft --prerelease --notes-file "$RUNNER_TEMP/prime-files-packaging/RELEASE_NOTES.md" "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/$archive.sha256"
