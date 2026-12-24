@@ -11,6 +11,8 @@ pub mod theme {
     // startup, before the first window opens, so no frame ever reads it torn.
     static DARK: AtomicBool = AtomicBool::new(false);
     static GLASS: AtomicBool = AtomicBool::new(false);
+    static TRANSPARENCY: AtomicU32 = AtomicU32::new(45);
+    pub fn set_glass_transparency(percent:u8) { TRANSPARENCY.store(u32::from(percent.min(85)), Ordering::Relaxed); }
 
     pub fn set_glass(glass: bool) { GLASS.store(glass, Ordering::Relaxed); }
     pub fn is_glass() -> bool { GLASS.load(Ordering::Relaxed) }
@@ -25,27 +27,28 @@ pub mod theme {
         DARK.load(Ordering::Relaxed)
     }
 
-    /// Semantic glass layers. One shared blade artwork underlays the window;
-    /// these surfaces give panels depth without obscuring that artwork.
+    /// Semantic paint layers over the real compositor background.
     #[derive(Clone,Copy,Debug,PartialEq,Eq)]
     pub enum Surface { Workspace, Panel, Chrome, Raised }
-
-    /// Packed RRGGBBAA paint color (other themes remain exactly opaque).
-    pub fn surface_rgba(color:u32,glass:bool,layer:Surface)->u32 {
+    pub fn surface_with_transparency(color:u32,glass:bool,layer:Surface,percent:u8)->u32 {
+        let p=u32::from(percent.min(85));
         let alpha=if !glass {255} else {match layer {
-            Surface::Workspace=>0x16, Surface::Panel=>0x70,
-            Surface::Chrome=>0x96, Surface::Raised=>0xC4,
+            Surface::Workspace=>255*(100-p)/100,
+            Surface::Panel=>255*(100-p)/100/4,
+            Surface::Chrome=>255*(100-p)/100/3,
+            Surface::Raised=>255*(100-p)/100/2,
         }};
         ((color&0xFFFFFF)<<8)|alpha
     }
+    pub fn surface_rgba(color:u32,glass:bool,layer:Surface)->u32 {
+        surface_with_transparency(color,glass,layer,45)
+    }
     pub fn surface(color:u32,layer:Surface)->u32 {
-        surface_rgba(color,is_glass(),layer)
+        if is_glass() && layer==Surface::Workspace { return (color&0xFFFFFF)<<8; }
+        surface_with_transparency(color,is_glass(),layer,TRANSPARENCY.load(Ordering::Relaxed) as u8)
     }
-    /// Optional subtle custom-accent tint above the same Prime blade geometry.
-    pub fn glass_tint()->u32 {
-        if !is_glass(){return 0;}
-        picked_accent().map_or(0,|base|(base<<8)|0x24)
-    }
+
+    pub fn window_surface(color:u32)->u32 { surface_with_transparency(color,is_glass(),Surface::Workspace,TRANSPARENCY.load(Ordering::Relaxed) as u8) }
 
     /// The font holding the system's icon glyphs (caption buttons, player).
     /// Segoe Fluent Icons ships only with Windows 11; Windows 10 has the same
@@ -403,6 +406,8 @@ mod glass_surface_tests {
         let workspace=surface_rgba(0x123456,true,Surface::Workspace)&255;
         let pane=surface_rgba(0x123456,true,Surface::Panel)&255;
         let chrome=surface_rgba(0x123456,true,Surface::Chrome)&255;
-        assert!(workspace < pane && pane <= chrome && chrome < 255);
+        assert!(pane <= chrome && chrome < workspace && workspace < 255);
+        assert_eq!(surface_with_transparency(0x123456,true,Surface::Workspace,0)&255,255);
+        assert!(surface_with_transparency(0x123456,true,Surface::Workspace,85)&255 < workspace);
     }
 }

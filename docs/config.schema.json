@@ -964,6 +964,13 @@
           "description": "Accent colour: one of the named colours the settings page offers\n(`orange`, `blue`, `teal`, `green`, `purple`, `pink`, `red`) or a\n`#rrggbb` hex string. Anything else falls back to orange.",
           "type": "string"
         },
+        "glass_transparency": {
+          "default": 45,
+          "description": "Desktop visibility in Prime Glass, percent (0–85).",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
         "mode": {
           "$ref": "#/$defs/ThemeMode",
           "default": "glass",
@@ -1280,6 +1287,7 @@
       "$ref": "#/$defs/Theme",
       "default": {
         "accent": "prime",
+        "glass_transparency": 45,
         "mode": "glass"
       },
       "description": "Appearance settings."

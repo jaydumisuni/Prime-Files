@@ -299,6 +299,7 @@ pub struct SettingsPage {
     section: SettingsSection,
     // The config last applied by the root; what every control reads.
     config: Config,
+    glass_slider: Entity<gpui_component::slider::SliderState>,
     // The outcome of the last file operation, and whether it was an error.
     status: Option<(String, bool)>,
     // "Restaurar padrão" asks for a second click before replacing the file.
@@ -406,6 +407,7 @@ impl SettingsPage {
         let mut page = Self {
             section: SettingsSection::General,
             config: Config::default(),
+            glass_slider: Self::make_glass_slider(45,cx),
             status: None,
             confirm_reset: false,
             default_explorer: None,
@@ -892,7 +894,23 @@ impl SettingsPage {
     }
 
     /// Takes the config the window now runs on, so the controls show it.
+    fn make_glass_slider(value:u8,cx:&mut Context<Self>)->Entity<gpui_component::slider::SliderState> {
+        use gpui_component::slider::{SliderState,SliderEvent,SliderValue};
+        let slider=cx.new(|_|SliderState::new().min(0.).max(85.).step(5.).default_value(f32::from(value)));
+        cx.subscribe(&slider,|page,_,event:&SliderEvent,cx|{
+            if let SliderEvent::Change(SliderValue::Single(v))=event {
+                let percent=v.round().clamp(0.,85.) as u8;
+                page.write("theme","glass_transparency",percent.to_string(),cx);
+                theme::set_glass_transparency(percent);cx.refresh_windows();
+            }
+        }).detach();
+        slider
+    }
+
     pub fn set_config(&mut self, config: Config, cx: &mut Context<Self>) {
+        if self.glass_slider.read(cx).value()!=gpui_component::slider::SliderValue::Single(f32::from(config.theme.glass_transparency)) {
+            self.glass_slider=Self::make_glass_slider(config.theme.glass_transparency,cx);
+        }
         self.config = config;
         cx.notify();
     }
@@ -1982,6 +2000,13 @@ impl SettingsPage {
                         ),
                     )
                     .reset(("theme", "mode"), mode == ThemeMode::Glass, "\"glass\""),
+                    Row::hint(
+                        "Glass transparency",
+                        "Desktop visibility (0–85%). Text and icons remain opaque; requires a desktop compositor.",
+                        div().flex().items_center().gap_3().w(px(240.))
+                            .child(gpui_component::slider::Slider::new(&self.glass_slider).disabled(mode!=ThemeMode::Glass).w(px(180.)))
+                            .child(format!("{}%",self.glass_slider.read(cx).value())),
+                    ).reset(("theme","glass_transparency"),self.config.theme.glass_transparency==45,"45"),
                     Row::hint(
                         t!("Cor de destaque"),
                         if custom {

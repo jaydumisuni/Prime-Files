@@ -287,7 +287,7 @@ fn label(text: impl Into<SharedString>, size: f32, color: u32) -> Div {
 }
 fn border() -> Rgba { rgba(0x8AA4C830) }
 fn surface() -> Background {
-    linear_gradient(135.0, linear_color_stop(rgb(0x25394E), 0.0), linear_color_stop(rgb(if theme::is_glass() {0x202038} else {theme::bg_secondary()}), 1.0))
+    rgba(theme::window_surface(theme::bg_secondary())).into()
 }
 fn card(x: f32, y: f32, w: f32, h: f32) -> Div {
     place(x,y,w,h).rounded(px(13.0)).border_1().border_color(border()).bg(rgba(0x0F1A2B88))
@@ -360,7 +360,6 @@ impl Render for PrimeDropWindow {
             .on_click(cx.listener(|this,_,_,cx| { this.guide=if this.guide.is_some(){None}else{Some(Guide::AirDrop)}; this.timer_menu=false; this.state.borrow_mut().touch(now()); cx.notify(); }));
         let mut root = div().size_full().relative().rounded(px(25.)).border_1().border_color(rgba(0x83AFE093))
             .bg(surface()).font_family("DejaVu Sans").text_color(rgb(fg))
-            .when(theme::is_glass(), |root| root.child(place(0.,0.,432.,432.).child(img("prime-drop/glass-background.png").size_full())))
             .on_mouse_move(cx.listener(move |this,event:&MouseMoveEvent,_,cx| {
                 this.state.borrow_mut().touch(now());
                 let p=event.position;

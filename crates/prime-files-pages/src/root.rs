@@ -310,6 +310,10 @@ impl RootView {
             cx.refresh_windows();
         }
         theme::set_glass(config.theme.mode == config::ThemeMode::Glass);
+        theme::set_glass_transparency(config.theme.glass_transparency);
+        window.set_background_appearance(if config.theme.mode==config::ThemeMode::Glass {
+            gpui::WindowBackgroundAppearance::Transparent
+        }else{gpui::WindowBackgroundAppearance::Opaque});
         Self::apply_palette(mode, &config.theme.accent, window, cx);
 
         // Condense the (possibly multi-line) diagnostic to a single line plus the
@@ -407,7 +411,7 @@ impl RootView {
         // paints the line-number gutter in its own editor background: the
         // preview showed a black strip down the side of every text file. Both
         // follow this app's surfaces instead.
-        palette.background = rgb(theme::bg()).into();
+        palette.background = if theme::is_glass() {gpui::rgba(0).into()} else {rgb(theme::bg()).into()};
         palette.foreground = rgb(theme::fg()).into();
         palette.border = rgb(theme::border()).into();
         palette.muted_foreground = rgb(theme::fg_secondary()).into();
@@ -646,13 +650,8 @@ impl Render for RootView {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::bg()))
+            .bg(gpui::rgba(theme::window_surface(theme::bg())))
             .relative()
-            .when(theme::is_glass(),|root|root.child(
-                div().absolute().top_0().left_0().right_0().bottom_0().size_full().child(
-                    gpui::img("prime-glass/background.png").size_full().object_fit(gpui::ObjectFit::Cover)
-                ).child(div().absolute().top_0().left_0().right_0().bottom_0().bg(gpui::rgba(theme::glass_tint())))
-            ))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::handle_account_action))
             .children(toolbar)

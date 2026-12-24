@@ -8,6 +8,7 @@ expression: parsed
         theme: Theme {
             mode: Glass,
             accent: "teal",
+            glass_transparency: 45,
         },
         ui: Ui {
             language: "auto",

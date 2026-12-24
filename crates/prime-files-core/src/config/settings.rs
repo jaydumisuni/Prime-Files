@@ -110,6 +110,8 @@ pub struct Theme {
     /// (`orange`, `blue`, `teal`, `green`, `purple`, `pink`, `red`) or a
     /// `#rrggbb` hex string. Anything else falls back to orange.
     pub accent: String,
+    /// Desktop visibility in Prime Glass, percent (0–85).
+    pub glass_transparency: u8,
 }
 
 impl Default for Theme {
@@ -117,6 +119,7 @@ impl Default for Theme {
         Self {
             mode: ThemeMode::Glass,
             accent: "prime".to_string(),
+            glass_transparency: 45,
         }
     }
 }
@@ -1464,6 +1467,7 @@ impl Config {
              \n\
              [theme]\n\
              mode = \"glass\"   # \"glass\" | \"system\" | \"light\" | \"dark\"\n\
+             glass_transparency = 45 # desktop visibility, 0–85 percent\n\
              accent = \"prime\"   # \"prime\" | \"orange\" | \"blue\" | \"teal\" | \"green\" | \"purple\" | \"pink\" | \"red\" | hex\n\
              \n\
              [ui]\n\
@@ -1551,7 +1555,13 @@ fn read_theme(table: &toml::Table, theme: &mut Theme, diagnostics: &mut Vec<Diag
             ))),
         }
     }
-    warn_unknown_keys(table, &["mode", "accent"], "theme.", diagnostics);
+    if let Some(value)=table.get("glass_transparency") {
+        match value.as_integer() {
+            Some(n)=>theme.glass_transparency=n.clamp(0,85) as u8,
+            None=>diagnostics.push(Diagnostic::warn("invalid theme.glass_transparency; expected an integer percent")),
+        }
+    }
+    warn_unknown_keys(table, &["mode", "accent", "glass_transparency"], "theme.", diagnostics);
 }
 
 /// Reads the `[ui]` table into `ui`: the language, the listing defaults, the
@@ -2953,6 +2963,14 @@ mod tests {
         assert_eq!(diagnostics.len(), 2);
     }
 
+    #[test]
+    fn glass_transparency_default_and_clamped() {
+        assert_eq!(Config::default().theme.glass_transparency,45);
+        for (value,expected) in [(0,0),(50,50),(100,85),(-5,0)] {
+            let (cfg,_)=Config::from_toml_str(&format!("[theme]\nglass_transparency = {value}"));
+            assert_eq!(cfg.theme.glass_transparency,expected);
+        }
+    }
     #[test]
     fn theme_mode_parse_accepts_only_known_spellings() {
         assert_eq!(ThemeMode::parse("glass"), Some(ThemeMode::Glass));

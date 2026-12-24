@@ -151,6 +151,9 @@ fn open_window_for(
         loaded.apply_override(layer);
     }
     let config_error = config::report_diagnostics(&diagnostics);
+    options.window_background=if loaded.theme.mode==config::ThemeMode::Glass {
+        gpui::WindowBackgroundAppearance::Transparent
+    } else {gpui::WindowBackgroundAppearance::Opaque};
 
     let handle = cx.open_window(options, move |window, cx| {
         let resizable = cx.new(|_| ResizableState::default());
