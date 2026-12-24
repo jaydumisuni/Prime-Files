@@ -245,6 +245,14 @@ impl ExplorerPane {
         }
     }
 
+    /// The main terminal control opens the OS terminal in the current folder.
+    /// Virtual locations use the same home-folder resolution as Open in.
+    #[cfg(any(target_os="linux", windows))]
+    pub(crate) fn open_current_native_terminal(&mut self, cx:&mut Context<Self>) {
+        let folder=self.folder_for_programs();
+        self.open_native_terminal(folder.to_string_lossy().into_owned(),cx);
+    }
+
     #[cfg(target_os="linux")]
     pub(crate) fn open_native_terminal(&mut self, path:String,cx:&mut Context<Self>) {
         self.open_in_menu=false;
@@ -271,7 +279,11 @@ impl ExplorerPane {
         let task=cx.background_spawn(async move {
             let folder=std::path::Path::new(&path);
             if !folder.is_absolute() || !folder.is_dir() {return Err("Not a local folder".to_string());}
-            if has_windows_terminal() && std::process::Command::new("wt.exe").arg("-d").arg(folder).spawn().is_ok() {return Ok(());}
+            if has_windows_terminal() {
+                if let Some(alias)=std::env::var_os("LOCALAPPDATA").map(|p|PathBuf::from(p).join("Microsoft").join("WindowsApps").join("wt.exe")) {
+                    if std::process::Command::new(alias).arg("-d").arg(folder).current_dir(folder).spawn().is_ok() {return Ok(());}
+                }
+            }
             let cmd=std::env::var_os("SystemRoot").map(|p|PathBuf::from(p).join("System32").join("cmd.exe")).ok_or("SystemRoot unavailable".to_string())?;
             console(std::process::Command::new(cmd).arg("/K"),folder).map_err(|e|e.to_string())
         });

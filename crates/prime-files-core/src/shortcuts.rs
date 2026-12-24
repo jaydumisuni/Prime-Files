@@ -168,7 +168,7 @@ pub const ACTIONS: &[ActionInfo] = &[
         Action::ToggleTerminal,
         "toggle_terminal",
         PANES,
-        crate::k!("Mostrar ou esconder o terminal da aba"),
+        crate::k!("Terminal"),
         &["ctrl-'", "ctrl-`"],
     ),
     // `+` because on most layouts it is Shift+= and some report it so.

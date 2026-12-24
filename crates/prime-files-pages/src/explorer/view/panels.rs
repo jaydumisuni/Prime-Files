@@ -368,6 +368,8 @@ pub(crate) fn openings(page: &ExplorerPane) -> Vec<Opening> {
             options.push(Opening::Panel(panel));
         }
     }
+    // Native terminal platforms have no second terminal in the dock menu.
+    #[cfg(not(any(target_os="linux", windows)))]
     if !page.terminal_shown {
         options.push(Opening::Terminal);
     }

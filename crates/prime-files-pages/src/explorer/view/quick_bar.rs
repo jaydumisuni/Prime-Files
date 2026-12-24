@@ -247,9 +247,8 @@ pub fn render(
             .child(divider())
         })
         .child(
-            // Opens or closes the terminal under the explorer, in this tab's
-            // folder: the same action as Ctrl+', which the page above every
-            // tab answers.
+            // The primary terminal control opens the operating system's
+            // terminal in this exact pane's current folder.
             bar_button(
                 "bar-terminal",
                 Icon::new(Icon::empty()).path(SharedString::from("icons/square-terminal.svg")),
@@ -260,8 +259,11 @@ pub fn render(
                 Tooltip::new(prime_files_core::shortcuts::with_keys("Terminal", prime_files_core::shortcuts::Action::ToggleTerminal))
                     .build(window, cx)
             })
-            .on_click(cx.listener(|_page, _, window, cx| {
-                window.dispatch_action(Box::new(crate::explorer::page::ToggleTerminal), cx);
+            .on_click(cx.listener(|page, _, _window, cx| {
+                #[cfg(any(target_os="linux", windows))]
+                page.open_current_native_terminal(cx);
+                #[cfg(not(any(target_os="linux", windows)))]
+                _window.dispatch_action(Box::new(crate::explorer::page::ToggleTerminal), cx);
             })),
         )
         .child(divider())

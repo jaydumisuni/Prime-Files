@@ -2300,8 +2300,11 @@ impl Render for ExplorerPage {
                 let tab = this.group.active_tab(pane);
                 this.close_tab_in_pane(pane, tab, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
-                this.toggle_terminal(window, cx);
+            .on_action(cx.listener(|this, _: &ToggleTerminal, _window, cx| {
+                #[cfg(any(target_os="linux", windows))]
+                this.group.active_pane().clone().update(cx, |pane,cx| pane.open_current_native_terminal(cx));
+                #[cfg(not(any(target_os="linux", windows)))]
+                this.toggle_terminal(_window, cx);
             }))
             // A tab let go outside the window opens in a window of its own,
             // as a browser tab torn off; let go inside, it was a reorder.

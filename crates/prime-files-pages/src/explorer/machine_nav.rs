@@ -134,6 +134,15 @@ fn terminal_uses_exact_directory_without_shell_interpolation(){
     assert_eq!(plan.directory,path);
     assert_eq!(plan.args,vec!["--new-window","--working-directory",path.to_str().unwrap()]);
     assert!(terminal_launch(Path::new("relative"),"ptyxis").is_none());
+    for (program, flag) in [("gnome-terminal","--working-directory"),("xfce4-terminal","--working-directory"),("konsole","--workdir")] {
+        let plan=terminal_launch(path,program).unwrap();
+        assert_eq!(plan.program,"x-terminal-emulator");
+        assert_eq!(plan.args,vec![flag,path.to_str().unwrap()]);
+        assert_eq!(plan.directory,path);
+    }
+    let fallback=terminal_launch(path,"other").unwrap();
+    assert!(fallback.args.is_empty());
+    assert_eq!(fallback.directory,path);
 }
 #[cfg(test)]
 mod tests {
