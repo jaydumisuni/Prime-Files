@@ -30,7 +30,7 @@ default-members = [
 ]
 
 [workspace.package]
-version      = "0.3.15"
+version      = "0.3.16"
 edition      = "2024"
 # Edition 2024 alone would allow 1.85, which is what this said while the real
 # floor climbed past it. 1.95 is the release that stabilized `cfg_select!`, used

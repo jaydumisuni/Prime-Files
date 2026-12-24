@@ -605,6 +605,10 @@ impl OpReport {
         self.failures.push(message);
     }
 
+    pub(crate) fn cancelled_one(&mut self) {
+        self.cancelled += 1;
+    }
+
     // Only the bare cancel counts as one. An overwrite that was stopped and
     // then could not put the original back arrives as another error, and that
     // one the person has to hear about.
@@ -634,7 +638,7 @@ impl OpReport {
     // done, and saying so while something else in the same batch did not happen
     // would read as though the batch went fine. The failures are logged here
     // because the footer only has room for their count.
-    fn footer(&self, total: usize, success_label: &str) -> (StatusLevel, String) {
+    pub(crate) fn footer(&self, total: usize, success_label: &str) -> (StatusLevel, String) {
         if !self.failures.is_empty() {
             for failure in &self.failures {
                 tracing::error!("explorer file operation failed: {failure}");
@@ -950,6 +954,11 @@ impl ExplorerPane {
         self.run_fs_op_with(total, success_label, cx, move || (op(), ()), |(), _| Vec::new());
     }
 
+    pub(crate) fn run_compression_op<F>(&mut self, success_label:String, cx:&mut Context<Self>, op:F)
+    where F:FnOnce()->(OpReport,Vec<PathBuf>)+Send+'static {
+        self.run_fs_op_with(1,success_label,cx,op,|paths,_|paths);
+    }
+
     // [`run_fs_op`](Self::run_fs_op) for batches that carry an outcome of their
     // own beyond the failure messages. `on_complete` takes `&mut App` rather
     // than the pane, and runs whether or not the pane outlived the batch, so an
@@ -986,7 +995,7 @@ impl ExplorerPane {
                     if done.get() {
                         return;
                     }
-                    let Some((count, copied, total)) = prime_files_services::fs::ops::transfers::summary() else {
+                    let Some((count, copied, total, compression)) = prime_files_services::fs::ops::transfers::summary_with_kind() else {
                         rate.reset();
                         if this.update(cx, |pane, cx| {
                             if pane.transfer_status.take().is_some() { cx.notify(); }
@@ -995,13 +1004,23 @@ impl ExplorerPane {
                     };
                     let (speed, eta) = rate.sample(started.elapsed(), count, copied, total);
                     let percent = if total > 0 { ((copied as u128 * 100) / total as u128).min(100).to_string() } else { "—".into() };
-                    let text = tf!(
+                    let text = if compression == count { tf!(
+                        "Compactando… {percent}% ({copied} de {total} processados)",
+                        percent = percent,
+                        copied = super::preview_listing::human_size(copied),
+                        total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
+                    ) } else if compression > 0 { tf!(
+                        "Processando… {percent}% ({copied} de {total})",
+                        percent = percent,
+                        copied = super::preview_listing::human_size(copied),
+                        total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
+                    ) } else { tf!(
                         "Copiando {count} arquivo(s)… {percent}% ({copied} de {total})",
                         count = count,
                         percent = percent,
                         copied = super::preview_listing::human_size(copied),
                         total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
-                    );
+                    ) };
                     let speed = speed.map(|bytes| format!("{}/s", super::preview_listing::human_size(bytes))).unwrap_or_else(|| "—".into());
                     let eta = eta.map(super::transfer_rate::eta_clock).unwrap_or_else(|| "—".into());
                     let text = format!("{speed} · {} {eta} · {text}", t!("Tempo restante"));

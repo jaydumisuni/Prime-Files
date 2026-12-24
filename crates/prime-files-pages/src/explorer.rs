@@ -38,6 +38,8 @@ pub(crate) mod places;
 pub(crate) mod machine_nav;
 mod preview;
 pub(crate) mod preview_listing;
+mod archive_create;
+mod archive_password;
 mod quick_search;
 pub(crate) mod recycle_bin;
 mod storage;

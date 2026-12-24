@@ -166,9 +166,9 @@ impl Render for IncomingView {
         if let Some(o)=offer{
             let id=o.id;
             root=root.child(place(20.,18.,48.,56.).child(img("prime-drop/on.png").size_full()))
-                .child(place(79.,20.,300.,44.).flex().flex_col().child(label("Incoming file",18.,0xEEF6FF).font_weight(FontWeight::BOLD)).child(label(format!("{} · Prime Drop",o.from_name),11.,0x9BAFC7)).on_mouse_down(MouseButton::Left,|_,window,_|window.start_window_move()))
+                .child(place(79.,20.,300.,44.).flex().flex_col().child(label("Incoming file",18.,0xEEF6FF).font_weight(FontWeight::BOLD)).child(label(format!("{} · {}",o.from_name,if o.verification.is_some(){"Quick Share"}else{"Prime Drop"}),11.,0x9BAFC7)).on_mouse_down(MouseButton::Left,|_,window,_|window.start_window_move()))
                 .child(card(20.,86.,364.,50.).flex().items_center().px(px(12.)).gap(px(12.)).child(icon("icons/file.svg",0x9FCAEF,22.))
-                    .child(div().flex().flex_col().min_w(px(0.)).child(label(names_text(&o.names),12.,0xEEF6FF).text_ellipsis().overflow_hidden().whitespace_nowrap()).child(label(bytes_text(o.total_bytes),10.5,0x9BAFC7))))
+                    .child(div().flex().flex_col().min_w(px(0.)).child(label(names_text(&o.names),12.,0xEEF6FF).text_ellipsis().overflow_hidden().whitespace_nowrap()).child(label(if let Some(pin)=o.verification.as_ref(){format!("{} · Match PIN {pin}",bytes_text(o.total_bytes))}else{bytes_text(o.total_bytes)},10.5,0x9BAFC7))))
                 .child(place(20.,153.,174.,34.).id("drop-decline").rounded(px(10.)).bg(rgba(0xFFFFFF11)).cursor_pointer().flex().items_center().justify_center().child(label("Decline",12.,0xCAD7E8)).on_click(move|_,_,_|{command(DropCommand::Decline(id));}))
                 .child(place(210.,153.,174.,34.).id("drop-accept").rounded(px(10.)).bg(linear_gradient(90.,linear_color_stop(rgb(0x6F4ED8),0.),linear_color_stop(rgb(0x287EAE),1.))).cursor_pointer().flex().items_center().justify_center().child(label("Accept",12.,0xFFFFFF)).on_click(move|_,_,_|{command(DropCommand::Accept(id));}));
         }
@@ -303,7 +303,7 @@ impl Render for PrimeDropWindow {
         let queued = state.paths().to_vec();
         drop(state);
         let count = queued.len();
-        let (peers, sending, problem) = PRESENTATION.with(|p| { let p=p.borrow(); (p.peers.clone(),p.sending.clone(),p.problem.clone()) });
+        let (peers, sending, problem, mobile_status) = PRESENTATION.with(|p| { let p=p.borrow(); (p.peers.clone(),p.sending.clone(),p.problem.clone(),p.mobile_status.clone()) });
         let sending_active = sending.as_ref().filter(|t|t.finished.is_none());
         let queue_open = self.queue_open && count > 0;
         let queue_h = 39.0 + 29.0 * count.min(3) as f32;
@@ -324,12 +324,12 @@ impl Render for PrimeDropWindow {
         let empty = card(20.,173.,392.,120.)
             .child(place(186.,23.,24.,24.).child(icon("icons/wifi.svg",sub,24.)))
             .child(place(10.,50.,372.,20.).flex().items_center().justify_center().child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD)))
-            .child(place(10.,68.,372.,20.).flex().items_center().justify_center().child(label(if let Some(problem)=problem.as_ref(){problem.clone()}else if enabled && !connected() {"Native sharing provider not connected".into()} else if enabled {"Waiting for nearby devices".into()} else {"Click the droplet to start sharing".into()},10.2,0x8597AF).text_ellipsis().overflow_hidden().whitespace_nowrap()));
+            .child(place(10.,68.,372.,20.).flex().items_center().justify_center().child(label(if let Some(problem)=problem.as_ref(){problem.clone()}else if enabled && !connected() {"Native sharing provider not connected".into()} else if enabled {mobile_status.clone().unwrap_or_else(||"Waiting for nearby devices".into())} else {"Click the droplet to start sharing".into()},10.2,0x8597AF).text_ellipsis().overflow_hidden().whitespace_nowrap()));
         let devices = if enabled && !peers.is_empty() {
             place(20.,173.,392.,120.).id("prime-drop-peers").overflow_y_scroll().flex().flex_col().gap(px(8.)).children(peers.iter().enumerate().map(|(i,peer)| {
                 let id=peer.id.clone(); let paths=queued.clone();
                 let receipt = sending.as_ref().filter(|t|t.peer_id==id);
-                let active=receipt.is_some_and(|t| t.finished.is_none());
+                let active=sending_active.is_some();
                 div().id(("prime-drop-peer",i)).h(px(56.)).flex_shrink_0().rounded(px(14.)).bg(rgba(0xFFFFFF0E)).border_1().border_color(border()).px(px(10.)).flex().items_center().gap(px(12.)).cursor_pointer()
                     .child(div().size(px(40.)).rounded(px(12.)).bg(rgba(0x87CFFD1A)).flex().items_center().justify_center().child(icon("icons/app-window.svg",0x9ACFFA,22.)))
                     .child(div().flex_1().flex().flex_col().child(label(peer.name.clone(),12.8,fg).font_weight(FontWeight::SEMIBOLD)).child(label(if let Some(t)=receipt{format!("{} · {}",peer.transport,match t.finished{None=>"Sending",Some(true)=>"Sent",Some(false)=>"Failed"})}else{peer.transport.clone()},10.2,sub)))
@@ -348,7 +348,7 @@ impl Render for PrimeDropWindow {
             .child(place(18.,20.,38.,38.).flex().items_center().justify_center().child(icon("icons/prime-drop-folder.svg",0xA4C5F3,34.)))
             .child(place(67.,11.,198.,44.).flex().flex_col().justify_center()
                 .child(label(if let Some(t)=sending_active {format!("Sending {} files",t.names.len())} else if count==0 {"Drop files here".to_string()} else if count==1 {"1 file ready".to_string()} else {format!("{count} files ready")},12.4,fg).font_weight(FontWeight::SEMIBOLD))
-                .child(label(if let Some(t)=sending_active {format!("To {}",t.peer_name)} else if count==0 {"or choose what to share".into()} else {"Choose a nearby device".into()},10.3,sub)))
+                .child(label(if let Some(t)=sending_active {if let Some(pin)=t.pin.as_ref(){format!("Match PIN {pin}")}else{format!("To {}",t.peer_name)}} else if count==0 {"or choose what to share".into()} else {"Choose a nearby device".into()},10.3,sub)))
             .when(sending_active.is_none(),|d|d.child(place(275.,22.,101.,34.).id("prime-drop-add").rounded(px(10.)).border_1().border_color(rgba(0xB2BAFF59))
                 .bg(linear_gradient(90.,linear_color_stop(rgb(0x6F4ED8),0.),linear_color_stop(rgb(if accent == theme::palette_accent() {0x287EAE} else {accent}),1.)))
                 .flex().items_center().justify_center().cursor_pointer()
@@ -430,7 +430,7 @@ impl Render for PrimeDropWindow {
             }
             root=root.child(card(20.,152.,244.,230.).bg(rgb(0x1E2F44)).p(px(12.)).flex().flex_col().gap(px(8.)).child(tabs).child(header)
                 .child(label(if is_air {"Open Control Centre and tap AirDrop"} else {"Open Quick Settings and tap Quick Share"},10.2,0xB1C4DA))
-                .child(instructions).child(label("Setup guide · on your phone",9.4,0x8EA8C5).text_center()));
+                .child(instructions).child(label(if is_air{"AirDrop adapter not qualified".into()}else{mobile_status.clone().unwrap_or_else(nearby_provider::quickshare_availability)},9.4,0x8EA8C5).text_center().overflow_hidden().text_ellipsis().whitespace_nowrap()));
         }
         root
     }

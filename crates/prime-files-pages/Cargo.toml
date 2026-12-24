@@ -46,8 +46,9 @@ sha2 = "0.10"
 
 # Cross-platform preview parsers. Keep these outside platform-specific
 # dependencies because Linux/Prime uses the same archive/document/3D readers.
-zip = { version = "2", default-features = false }
+zip = { version = "2", default-features = false, features = ["flate2", "deflate-flate2", "aes-crypto"] }
 flate2 = "1"
+zeroize = "1"
 tobj = "4"
 stl_io = "0.8"
 gltf = { version = "1", default-features = false, features = ["import", "utils"] }

@@ -30,7 +30,7 @@ pub mod transfers {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
 
-    static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, (u64, u64)>>> = LazyLock::new(Default::default);
+    static ACTIVE: LazyLock<Mutex<HashMap<PathBuf, (u64, u64, bool)>>> = LazyLock::new(Default::default);
 
     // Counted rather than a flag: nothing has to clear it, so a batch that
     // starts after a cancel cannot inherit it.
@@ -136,7 +136,7 @@ pub mod transfers {
         BATCHES.load(Ordering::SeqCst) > 0 && !active().is_empty()
     }
 
-    fn active() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (u64, u64)>> {
+    fn active() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (u64, u64, bool)>> {
         ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -148,14 +148,23 @@ pub mod transfers {
     impl Transfer {
         /// Lists the copy to `destination`.
         pub fn start(destination: &Path) -> Self {
-            active().insert(destination.to_path_buf(), (0, 0));
+            Self::start_kind(destination, false)
+        }
+
+        /// A compression transfer measures source bytes processed, not output bytes.
+        pub fn start_compression(destination: &Path) -> Self {
+            Self::start_kind(destination, true)
+        }
+
+        fn start_kind(destination: &Path, compression: bool) -> Self {
+            active().insert(destination.to_path_buf(), (0, 0, compression));
             Self { destination: destination.to_path_buf() }
         }
 
-        /// Records how much of it is written.
+        /// Records how many source bytes have been processed.
         pub fn update(&self, copied: u64, total: u64) {
             if let Some(entry) = active().get_mut(&self.destination) {
-                *entry = (copied, total);
+                *entry = (copied, total, entry.2);
             }
         }
     }
@@ -173,12 +182,12 @@ pub mod transfers {
         if active.is_empty() {
             return None;
         }
-        active.get(path).copied().or_else(|| {
+        active.get(path).map(|&(done,total,_)|(done,total)).or_else(|| {
             let wanted = path.to_string_lossy().to_lowercase();
             active
                 .iter()
                 .find(|(destination, _)| destination.to_string_lossy().to_lowercase() == wanted)
-                .map(|(_, progress)| *progress)
+                .map(|(_, &(done,total,_))| (done,total))
         })
     }
 
@@ -190,18 +199,37 @@ pub mod transfers {
         if active.is_empty() {
             return None;
         }
-        let (copied, total) = active
-            .values()
-            .fold((0u64, 0u64), |(copied, total), (one_copied, one_total)| {
-                (copied.saturating_add(*one_copied), total.saturating_add(*one_total))
+        summary_with_kind_inner(&active).map(|(count,done,total,_)|(count,done,total))
+    }
+
+    /// Same aggregate progress, with the number of compression operations.
+    pub fn summary_with_kind() -> Option<(usize,u64,u64,usize)> {
+        summary_with_kind_inner(&active())
+    }
+
+    fn summary_with_kind_inner(active:&HashMap<PathBuf,(u64,u64,bool)>) -> Option<(usize,u64,u64,usize)> {
+        if active.is_empty() {return None;}
+        let (copied, total, compression) = active.values().fold(
+            (0u64,0u64,0usize), |(copied,total,compression), (one_copied,one_total,is_compression)| {
+                (copied.saturating_add(*one_copied),total.saturating_add(*one_total),compression+usize::from(*is_compression))
             });
-        let total = if active.values().any(|(_, size)| *size == 0) { 0 } else { total };
-        Some((active.len(), copied, total))
+        let total = if active.values().any(|(_,size,_)| *size==0) {0} else {total};
+        Some((active.len(),copied,total,compression))
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn compression_progress_is_distinguished_without_losing_copy_totals() {
+            let mut active=HashMap::new();
+            active.insert(PathBuf::from("copy"),(20,100,false));
+            active.insert(PathBuf::from("archive"),(40,80,true));
+            assert_eq!(summary_with_kind_inner(&active),Some((2,60,180,1)));
+            active.insert(PathBuf::from("unknown"),(0,0,true));
+            assert_eq!(summary_with_kind_inner(&active),Some((3,60,0,2)));
+        }
 
         #[test]
         fn explicit_pause_does_not_cancel_ordinary_copy_batches() {

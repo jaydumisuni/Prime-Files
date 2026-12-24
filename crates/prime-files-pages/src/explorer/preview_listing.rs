@@ -723,22 +723,30 @@ fn extract_all_with_tool(archive: &Path, target: &Path) -> Result<(), String> {
 /// Explicit extraction is staged next to the archive and published only
 /// through the existing no-replace file operation, never directly over files.
 #[allow(clippy::disallowed_methods)]
+#[cfg(test)]
 pub(crate) fn extract_archive_to_folder(archive: &Path, named: bool) -> Result<(), String> {
+    extract_archive_with_password(archive,named,None)
+}
+
+/// Password lives only in the caller's ephemeral zeroized buffer.
+pub(crate) fn extract_archive_with_password(archive:&Path,named:bool,password:Option<&[u8]>)->Result<(),String> {
     use prime_files_services::fs::ops;
     if !archive.is_absolute() || !archive.is_file() {
         return Err("Archive is not a local file".into());
     }
     let parent = archive.parent().ok_or("Archive has no parent")?;
-    let stage = new_extract_directory(parent)?;
+    let stage = new_archive_directory(parent, "extract")?;
     let target = stage.join("contents");
+    let _batch=password.is_some().then(ops::transfers::Batch::begin);
+    let _transfer=password.is_some().then(||ops::transfers::Transfer::start(&target));
     let result = (|| {
         std::fs::create_dir(&target).map_err(|e|e.to_string())?;
         if archive.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
             // A corrupt or unsafe native member is not an invitation to try a
             // less restrictive external extractor.
-            extract_zip_for_publish(archive,&target)?;
+            extract_zip_for_publish(archive,&target,password)?;
         } else {
-            extract_external_regular_files(archive,&target)?;
+            extract_external_regular_files(archive,&target,password)?;
         }
         let sources = if named {
             vec![(target.clone(),parent.join(archive_folder_name(archive)))]
@@ -747,6 +755,7 @@ pub(crate) fn extract_archive_to_folder(archive: &Path, named: bool) -> Result<(
                 .map(|entry| entry.map(|entry|(entry.path(),parent.join(entry.file_name()))))
                 .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?
         };
+        if ops::transfers::batch_cancelled(){return Err("Extraction cancelled".into());}
         // Check all names before publishing. The no-replace operation also
         // guards against a name claimed after this preflight.
         for (_,dst) in &sources {
@@ -766,7 +775,42 @@ pub(crate) fn extract_archive_to_folder(archive: &Path, named: bool) -> Result<(
     result
 }
 
-fn new_extract_directory(parent:&Path)->Result<PathBuf,String> {
+/// Native ZIP creation follows the same private staging and no-replace
+/// publication policy as extraction. Progress is uncompressed input bytes.
+pub(crate) fn compress_selected_to_zip(sources:&[PathBuf])->Result<PathBuf,String> {
+    use prime_files_services::fs::ops;
+    let parent = super::archive_create::selection_parent(sources)
+        .ok_or("Select local files or folders from one folder")?;
+    let name = if let [source] = sources {
+        format!("{}.zip", source.file_name().and_then(|name|name.to_str()).ok_or("Invalid ZIP name")?)
+    } else {
+        "Archive.zip".into()
+    };
+    let destination = parent.join(ops::unique_name(parent,&name));
+    let stage = new_archive_directory(parent,"compress")?;
+    let output = stage.join("archive.zip");
+    let _batch = ops::transfers::Batch::begin();
+    let transfer = ops::transfers::Transfer::start_compression(&output);
+    let result = (|| {
+        super::archive_create::write_zip(
+            sources, &output, |name|publish_member_path(name).map(|_|()),
+            ops::transfers::batch_cancelled,
+            |done,total|transfer.update(done,total),
+        )?;
+        if ops::transfers::batch_cancelled() {
+            return Err("Compression cancelled".into());
+        }
+        if let Err(failure) = ops::move_path_no_replace(&output,&destination) {
+            let _ = failure.discard_partial_destination(&destination);
+            return Err(format!("{}: {failure}",destination.display()));
+        }
+        Ok(destination)
+    })();
+    let _ = std::fs::remove_dir_all(&stage);
+    result
+}
+
+fn new_archive_directory(parent:&Path,role:&str)->Result<PathBuf,String> {
     static NEXT: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
     let mut builder=std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -776,7 +820,7 @@ fn new_extract_directory(parent:&Path)->Result<PathBuf,String> {
     }
     loop {
         let nonce=NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
-        let stage=parent.join(format!(".prime-extract-{}-{nonce}",std::process::id()));
+        let stage=parent.join(format!(".prime-{role}-{}-{nonce}",std::process::id()));
         match builder.create(&stage) {
             Ok(())=>return Ok(stage),
             Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>continue,
@@ -785,11 +829,12 @@ fn new_extract_directory(parent:&Path)->Result<PathBuf,String> {
     }
 }
 
-fn extract_zip_for_publish(archive: &Path,target:&Path) -> Result<(),String> {
+fn extract_zip_for_publish(archive: &Path,target:&Path,password:Option<&[u8]>) -> Result<(),String> {
     let mut zip=zip::ZipArchive::new(std::fs::File::open(archive).map_err(|e|e.to_string())?)
         .map_err(|e|e.to_string())?;
     let mut seen=std::collections::HashSet::new();
     for index in 0..zip.len() {
+        if prime_files_services::fs::ops::transfers::batch_cancelled(){return Err("Extraction cancelled".into());}
         let entry=zip.by_index_raw(index).map_err(|e|e.to_string())?;
         let name=entry.name().trim_end_matches('/');
         let path=publish_member_path(name)?;
@@ -798,8 +843,20 @@ fn extract_zip_for_publish(archive: &Path,target:&Path) -> Result<(),String> {
             let kind=mode&0o170000;
             kind != 0 && kind != 0o100000 && kind != 0o040000
         }) {return Err("Archive contains a link or special file".into());}
+        let encrypted=entry.encrypted() && !entry.is_dir();
         drop(entry);
-        write_zip_entry(&mut zip,index,&target.join(path),true)?;
+        let destination=target.join(path);
+        if encrypted {
+            let password=password.ok_or(super::archive_password::REQUIRED)?;
+            if let Some(parent)=destination.parent() {
+                std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+            }
+            let file=std::fs::OpenOptions::new().write(true).create_new(true).open(&destination).map_err(|e|e.to_string())?;
+            let mut writer=std::io::BufWriter::with_capacity(128*1024,file);
+            super::archive_password::decrypt_zip_member(&mut zip,index,password,&mut writer,prime_files_services::fs::ops::transfers::batch_cancelled)?;
+        } else {
+            write_zip_entry(&mut zip,index,&destination,true)?;
+        }
     }
     Ok(())
 }
@@ -848,7 +905,7 @@ fn parse_safe_seven_zip_listing(text:&str)->Result<Vec<(String,bool,u64)>,String
 /// cannot create links or write through a member-controlled symlink. Listing
 /// failures, unknown entry types and missing codecs are surfaced as errors.
 #[allow(clippy::disallowed_methods)]
-fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String> {
+fn extract_external_regular_files(archive:&Path,target:&Path,password:Option<&[u8]>)->Result<(),String> {
     enum Tool { Seven(PathBuf), Tar(PathBuf), Rar(PathBuf) }
     let tool=if is_tar_family(archive) { Tool::Tar(native_tar()) }
         else if let Some(seven)=seven_zip() { Tool::Seven(seven) } else {
@@ -860,16 +917,43 @@ fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String>
         } else {fallback};
         fallback
     };
-    let listing=match &tool {
-        Tool::Seven(program)=>hidden_command(program).args(["l","-slt","-sccUTF-8","-p","--"]).arg(archive).output(),
-        Tool::Tar(program)=>hidden_command(program).arg("-tvf").arg(archive).env("LC_ALL","C").output(),
-        Tool::Rar(program)=>hidden_command(program).args(["lt","-c-","-p-","-cfg-","-@","--"]).arg(archive).output(),
-    }.map_err(|e|e.to_string())?;
-    if !listing.status.success() {return Err(format!("Archive listing failed: {} {}",listing.status,String::from_utf8_lossy(&listing.stderr)));}
+    if password.is_some() && matches!(&tool,Tool::Tar(_)) {
+        return Err("Encrypted archive requires a supported 7-Zip or RAR decoder".into());
+    }
+    let mut list_command=match &tool {
+        Tool::Seven(program)=>{
+            let mut command=hidden_command(program);
+            command.args(["l","-slt","-sccUTF-8"]);
+            if password.is_none(){command.arg("-p");}
+            command.arg("--").arg(archive);command
+        },
+        Tool::Tar(program)=>{
+            let mut command=hidden_command(program);
+            command.arg("-tvf").arg(archive).env("LC_ALL","C");command
+        },
+        Tool::Rar(program)=>{
+            let mut command=hidden_command(program);
+            command.args(["lt","-c-","-cfg-","-@"]);
+            if password.is_none(){command.arg("-p-");}
+            command.arg("--").arg(archive);command
+        },
+    };
+    list_command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let listing=super::archive_password::run_decoder(&mut list_command,password,prime_files_services::fs::ops::transfers::batch_cancelled)?;
+    if !listing.status.success() {
+        if password.is_some(){return Err(super::archive_password::REJECTED.into());}
+        if !matches!(&tool,Tool::Tar(_)) && super::archive_password::decoder_requests_password(&listing){
+            return Err(super::archive_password::REQUIRED.into());
+        }
+        return Err(format!("Archive listing failed: {} {}",listing.status,String::from_utf8_lossy(&listing.stderr)));
+    }
     let text=match &tool {
         Tool::Seven(_)|Tool::Rar(_)=>String::from_utf8(listing.stdout).map_err(|_|"Invalid archive directory encoding")?,
         Tool::Tar(_)=>ansi_to_string(&listing.stdout),
     };
+    if password.is_none() && super::archive_password::listing_contains_encrypted_member(&text) {
+        return Err(super::archive_password::REQUIRED.into());
+    }
     let entries=match &tool {
         Tool::Seven(_)=>parse_safe_seven_zip_listing(&text)?,
         Tool::Tar(_)=>parse_safe_tar_listing(&text)?,
@@ -878,6 +962,7 @@ fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String>
     if entries.is_empty() {return Err("Archive has no readable members".into());}
     let mut seen=std::collections::HashSet::new();
     for (raw,is_dir,size) in entries {
+        if prime_files_services::fs::ops::transfers::batch_cancelled(){return Err("Extraction cancelled".into());}
         // GNU tar commonly records an explicit "." directory as archive root.
         if is_dir && matches!(raw.as_str(),"."|"./") {continue;}
         let member=raw.strip_prefix("./").unwrap_or(&raw).trim_end_matches('/');
@@ -893,7 +978,9 @@ fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String>
         let mut command=match &tool {
             Tool::Seven(program)=>{
                 let mut command=hidden_command(program);
-                command.args(["x","-so","-p","-spd","-bsp0","--"]).arg(archive).arg(&raw);
+                command.args(["x","-so","-spd","-bsp0"]);
+                if password.is_some(){command.args(["-bso2","-bse2","-sccUTF-8"]);}else{command.arg("-p");}
+                command.arg("--").arg(archive).arg(&raw);
                 command
             }
             Tool::Tar(program)=>{
@@ -903,12 +990,21 @@ fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String>
             }
             Tool::Rar(program)=>{
                 let mut command=hidden_command(program);
-                command.args(["p","-inul","-p-","-cfg-","-@","--"]).arg(archive).arg(&raw);
+                command.args(["p","-inul","-cfg-","-@"]);
+                if password.is_none(){command.arg("-p-");}
+                command.arg("--").arg(archive).arg(&raw);
                 command
             }
         };
-        let response=command.stdout(file).stderr(std::process::Stdio::piped()).output().map_err(|e|e.to_string())?;
-        if !response.status.success(){return Err(format!("Archive member {raw}: {} {}",response.status,String::from_utf8_lossy(&response.stderr)));}
+        command.stdout(file).stderr(std::process::Stdio::piped());
+        let response=super::archive_password::run_decoder(&mut command,password,prime_files_services::fs::ops::transfers::batch_cancelled)?;
+        if !response.status.success(){
+            if password.is_some(){return Err(super::archive_password::REJECTED.into());}
+            if !matches!(&tool,Tool::Tar(_)) && super::archive_password::decoder_requests_password(&response){
+                return Err(super::archive_password::REQUIRED.into());
+            }
+            return Err(format!("Archive member {raw}: {} {}",response.status,String::from_utf8_lossy(&response.stderr)));
+        }
         if std::fs::metadata(&output).map_err(|e|e.to_string())?.len()!=size {
             return Err(format!("Archive member {raw}: decoded size differs from directory"));
         }
@@ -1189,6 +1285,44 @@ mod tests {
         assert_eq!(std::fs::read_to_string(stage.target.join("docs").join("sub").join("c.txt")).unwrap(), "gama");
     }
 
+    #[test]
+    fn archive_menu_compresses_multiple_sources_without_clobbering() {
+        let dir=tempfile::tempdir().unwrap();
+        let a=dir.path().join("one.txt");
+        let b=dir.path().join("two");
+        std::fs::write(&a,"one").unwrap();
+        std::fs::create_dir(&b).unwrap();
+        std::fs::write(b.join("nested.txt"),"two").unwrap();
+        let existing=dir.path().join("Archive.zip");
+        std::fs::write(&existing,"do not overwrite").unwrap();
+        let made=compress_selected_to_zip(&[a.clone(),b.clone()]).unwrap();
+        assert_ne!(made,existing);
+        assert_eq!(std::fs::read_to_string(&existing).unwrap(),"do not overwrite");
+        extract_archive_to_folder(&made,true).unwrap();
+        let restored=dir.path().join(archive_folder_name(&made));
+        assert_eq!(std::fs::read_to_string(restored.join("one.txt")).unwrap(),"one");
+        assert_eq!(std::fs::read_to_string(restored.join("two/nested.txt")).unwrap(),"two");
+        assert_eq!(std::fs::read_to_string(a).unwrap(),"one");
+        assert_eq!(std::fs::read_to_string(b.join("nested.txt")).unwrap(),"two");
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry|entry.unwrap().file_name().to_string_lossy().starts_with(".prime-compress-")));
+    }
+
+    #[test]
+    fn encrypted_zip_requires_password_and_never_publishes_wrong_attempt() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=dir.path().join("secret.zip");
+        let fixture=include_bytes!("archive_fixtures/zipcrypto.zip");
+        std::fs::write(&archive,fixture).unwrap();
+        let output=dir.path().join("secret");
+        assert_eq!(extract_archive_with_password(&archive,true,None),Err(super::super::archive_password::REQUIRED.into()));
+        assert!(!output.exists());
+        assert_eq!(extract_archive_with_password(&archive,true,Some(b"wrong-fixture")),Err(super::super::archive_password::REJECTED.into()));
+        assert!(!output.exists());
+        assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry|entry.unwrap().file_name().to_string_lossy().starts_with(".prime-extract-")));
+        extract_archive_with_password(&archive,true,Some(b"disposable-fixture-password-20261224")).unwrap();
+        assert_eq!(std::fs::read(output.join("member.txt")).unwrap(),b"legacy zipcrypto fixture\n".repeat(32));
+        assert_eq!(std::fs::read(&archive).unwrap(),fixture);
+    }
     #[test]
     fn archive_menu_extracts_zip_and_preserves_existing_files() {
         let dir=tempfile::tempdir().unwrap();

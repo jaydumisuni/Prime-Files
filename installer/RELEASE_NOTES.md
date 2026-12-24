@@ -1,3 +1,10 @@
+## Prime Files 0.3.16 — preview candidate
+
+- Native ZIP compression from selected files/folders, cancellable input-byte progress, collision-safe output and nested/empty-folder support.
+- Password entry for native legacy ZIP and AES ZIP, plus qualified installed 7-Zip/unrar support for protected archives. No password storage or command-line password arguments.
+- Optional independent Quick Share provider consumer, real discovery/consent/PIN status and transfer receipts. The separate provider is not bundled and mobile interoperability remains unqualified; native AirDrop is not implemented.
+- Native Windows/Linux package, source manifests and physical QA required before release promotion. The 0.3.15 release remains the public baseline until then.
+
 ## Prime Files 0.3.14
 
 Explorador de arquivos para Windows, rápido, escrito em Rust.

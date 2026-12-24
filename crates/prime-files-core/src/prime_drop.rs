@@ -114,6 +114,7 @@ pub struct DropPeer { pub id: String, pub name: String, pub transport: String }
 pub struct DropOffer {
     pub id: u64, pub transfer: u64, pub from_id: String, pub from_name: String,
     pub names: Vec<String>, pub total_bytes: u64,
+    pub verification: Option<String>,
 }
 /// Panel requests are translated by the existing Ferry/native provider; the
 /// UI does not open sockets or write received files itself.
@@ -131,12 +132,13 @@ pub enum DropEvent {
     Sending { transfer: u64, peer_id: String, peer_name: String, names: Vec<String>, total_bytes: u64 },
     Progress { transfer: u64, done: u64, total: u64 },
     Finished { transfer: u64, success: bool },
+    TransferPin { transfer:u64, pin:String }, MobileStatus(String),
     ProviderSessionStarted, ProviderReady, ProviderProblem(String), VisibilityEnded, Disconnected,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropTransfer {
     pub transfer: u64, pub peer_id: String, pub peer_name: String, pub names: Vec<String>,
-    pub done: u64, pub total: u64, pub finished: Option<bool>,
+    pub done: u64, pub total: u64, pub finished: Option<bool>, pub pin:Option<String>,
 }
 impl DropTransfer {
     /// Unknown totals get no fabricated percentage; 100 is a completion receipt.
@@ -151,6 +153,7 @@ impl DropTransfer {
 #[derive(Default, Debug)]
 pub struct DropPresentation {
     pub peers: Vec<DropPeer>, pub offer: Option<DropOffer>, pub problem: Option<String>,
+    pub mobile_status: Option<String>,
     queued_offers: std::collections::VecDeque<DropOffer>,
     pub sending: Option<DropTransfer>, pub receiving: Option<DropTransfer>,
 }
@@ -169,10 +172,10 @@ impl DropPresentation {
             DropEvent::OfferDismissed(id)=>self.consume_offer(id),
             DropEvent::Receiving(o)=> {
                 self.consume_offer(o.id);
-                self.receiving=Some(DropTransfer {transfer:o.transfer,peer_id:o.from_id,peer_name:o.from_name,names:o.names,done:0,total:o.total_bytes,finished:None});
+                self.receiving=Some(DropTransfer {transfer:o.transfer,peer_id:o.from_id,peer_name:o.from_name,names:o.names,done:0,total:o.total_bytes,finished:None,pin:o.verification});
             }
             DropEvent::Sending{transfer,peer_id,peer_name,names,total_bytes}=> {
-                self.sending=Some(DropTransfer{transfer,peer_id,peer_name,names,done:0,total:total_bytes,finished:None});
+                self.sending=Some(DropTransfer{transfer,peer_id,peer_name,names,done:0,total:total_bytes,finished:None,pin:None});
             }
             DropEvent::Progress{transfer,done,total}=> {
                 for item in [&mut self.receiving,&mut self.sending].into_iter().flatten() {
@@ -187,6 +190,12 @@ impl DropPresentation {
                     if item.transfer==transfer && item.finished.is_none() {item.finished=Some(success);}
                 }
             }
+            DropEvent::TransferPin{transfer,pin}=>{
+                for item in [&mut self.receiving,&mut self.sending].into_iter().flatten(){
+                    if item.transfer==transfer && item.finished.is_none(){item.pin=Some(pin.clone());}
+                }
+            }
+            DropEvent::MobileStatus(message)=>self.mobile_status=Some(message),
             DropEvent::ProviderSessionStarted=>*self=Self::default(),
             DropEvent::ProviderReady=>self.problem=None,
             DropEvent::ProviderProblem(reason)=>self.problem=Some(reason),
@@ -204,7 +213,7 @@ impl DropPresentation {
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
-    fn offer() -> DropOffer { DropOffer { id: 8, transfer: 12, from_id: "peer-a".into(), from_name: "Device".into(), names: vec!["test.txt".into()], total_bytes: 1000 } }
+    fn offer() -> DropOffer { DropOffer { id: 8, transfer: 12, from_id: "peer-a".into(), from_name: "Device".into(), names: vec!["test.txt".into()], total_bytes: 1000, verification:None } }
     #[test]
     fn offer_is_not_receiving_until_provider_confirms() {
         let mut view=DropPresentation::default();

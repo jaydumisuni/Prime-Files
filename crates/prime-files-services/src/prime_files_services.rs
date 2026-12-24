@@ -12,3 +12,5 @@ pub mod syntax;
 /// Native Prime Drop provider using the existing Ferry transport.
 #[cfg(feature = "nearby")]
 pub mod nearby_provider;
+#[cfg(feature = "nearby")]
+mod quickshare_provider;

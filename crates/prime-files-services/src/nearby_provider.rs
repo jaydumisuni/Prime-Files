@@ -2,6 +2,7 @@
 //! no UI-thread I/O, no listening before an explicit user toggle, no second
 //! transfer engine. Native events, not estimates, drive the presentation.
 use prime_files_core::prime_drop::{DropCommand,DropEvent,DropOffer,DropPeer,Visibility};
+use crate::quickshare_provider as qs;
 use rf_nearby::{Config,Nearby,NearbyListener,NetStatus,Offer,Peer,SpeedResult,TransferResult};
 use std::{collections::{HashMap,HashSet},io,path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc},time::{Duration,Instant}};
 
@@ -27,7 +28,7 @@ impl NativeCommandSink {
     }
 }
 enum WorkerMessage {
-    Command(DropCommand), Receipt(u64,NativeReceipt), Shutdown,
+    Command(DropCommand), Receipt(u64,NativeReceipt), MobileReceipt(u64,Option<String>), Shutdown,
     #[cfg(test)] Probe(mpsc::Sender<Option<(String,u16)>>),
     #[cfg(test)] SendTestPeer{id:String,port:u16,name:String,paths:Vec<PathBuf>},
 }
@@ -35,7 +36,7 @@ enum NativeReceipt {Event(DropEvent),Dismissed(u64,u64)}
 struct Listener {generation:u64,tx:mpsc::Sender<WorkerMessage>}
 impl Listener {fn report(&self,event:DropEvent){let _=self.tx.send(WorkerMessage::Receipt(self.generation,NativeReceipt::Event(event)));}}
 fn offer(o:Offer)->DropOffer{
-    DropOffer{id:o.id,transfer:o.transfer,from_id:o.from_id,from_name:o.from_name,names:o.names,total_bytes:o.total_bytes}
+    DropOffer{id:o.id,transfer:o.transfer,from_id:o.from_id,from_name:o.from_name,names:o.names,total_bytes:o.total_bytes,verification:None}
 }
 impl NearbyListener for Listener {
     fn peers_changed(&self,peers:Vec<Peer>){
@@ -59,6 +60,7 @@ struct Worker {
     cfg:NativeDropConfig,tx:mpsc::Sender<WorkerMessage>,events:async_channel::Sender<DropEvent>,
     nearby:Option<Arc<Nearby>>,generation:u64,deadline:Option<Instant>,
     enabled:bool,active:HashSet<u64>,offers:HashMap<u64,u64>,
+    native_peers:Vec<DropPeer>,mobile:Option<qs::ChildLink>,mobile_view:qs::Projection,mobile_gen:u64,
 }
 impl Worker {
     fn emit(&self,event:DropEvent){let _=self.events.send_blocking(event);}
@@ -74,39 +76,82 @@ impl Worker {
             Err(e)=>{self.emit(DropEvent::ProviderProblem(e.to_string()));false}
         }
     }
+    fn all_peers(&self){let mut peers=self.native_peers.clone();peers.extend(self.mobile_view.peers());self.emit(DropEvent::Peers(peers));}
+    fn mobile_ensure(&mut self){
+        if self.mobile.is_some() || self.cfg.local_only {return;}
+        let Some(exe)=qs::installed_binary()else{
+            self.emit(DropEvent::MobileStatus(quickshare_availability()));
+            return;
+        };
+        self.mobile_gen=self.mobile_gen.wrapping_add(1);
+        let generation=self.mobile_gen;let tx=self.tx.clone();
+        match qs::ChildLink::launch(&exe,&self.cfg.inbox,move|line|{let _=tx.send(WorkerMessage::MobileReceipt(generation,line));}){
+            Ok(child)=>{self.mobile=Some(child);self.emit(DropEvent::MobileStatus("Connecting Quick Share provider".into()));},
+            Err(e)=>self.emit(DropEvent::MobileStatus(format!("Quick Share provider unavailable: {e}"))),
+        }
+    }
+    fn mobile_stop(&mut self,reason:&str){
+        if self.mobile.take().is_some(){
+            self.mobile_gen=self.mobile_gen.wrapping_add(1);
+            for ev in self.mobile_view.reset(){self.emit(ev);}
+            self.all_peers();self.emit(DropEvent::MobileStatus(reason.into()));
+        }
+    }
+    fn mobile_send(&mut self,value:serde_json::Value){
+        if let Some(child)=&mut self.mobile{if child.send(value).is_err(){self.mobile_stop("Quick Share provider disconnected");}}
+    }
+    fn mobile_receipt(&mut self,line:Option<String>){
+        let Some(line)=line else {self.mobile_stop("Quick Share provider disconnected");return;};
+        let previous=self.mobile_view.peers();
+        match self.mobile_view.receive(&line){
+            Ok(events)=>{for event in events{self.emit(event);}if previous!=self.mobile_view.peers(){self.all_peers();}self.maybe_unload();},
+            Err(e)=>self.mobile_stop(&format!("Quick Share protocol error: {e}")),
+        }
+    }
     fn off(&mut self){
         self.enabled=false;self.deadline=None;
         if let Some(n)=&self.nearby{n.set_visibility(rf_nearby::Visibility::Off);}
+        self.mobile_send(qs::visibility(None));
         self.emit(DropEvent::VisibilityEnded);self.maybe_unload();
     }
     fn maybe_unload(&mut self){
         if !self.enabled && self.active.is_empty(){
             if let Some(n)=self.nearby.take(){
                 self.generation=self.generation.wrapping_add(1);
-                n.stop();self.emit(DropEvent::Peers(Vec::new()));
+                n.stop();self.native_peers.clear();self.all_peers();
             }
         }
+        if !self.enabled && !self.mobile_view.busy(){self.mobile_stop("Quick Share provider off");}
     }
     fn handle_command(&mut self,cmd:DropCommand){
         match cmd{
             DropCommand::Visibility(Some(v))=>{
-                if self.ensure_started(){
+                let native_started=self.ensure_started();
+                self.mobile_ensure();
+                if native_started || self.mobile.is_some(){
                     self.enabled=true;
                     self.deadline=v.millis().map(|ms|Instant::now()+Duration::from_millis(ms));
                     if let Some(n)=&self.nearby{n.set_visibility(rf_nearby::Visibility::Everyone);}
+                    self.mobile_send(qs::visibility(Some(v)));
                 }else{self.off();}
             }
             DropCommand::Visibility(None)=>self.off(),
             DropCommand::Refresh=>{if let Some(n)=&self.nearby{n.refresh();}}
             DropCommand::Send{peer_id,paths}=>{
+                if qs::owns_peer(&peer_id) {
+                    if !self.enabled || self.mobile.is_none(){self.emit(DropEvent::MobileStatus("Quick Share provider not connected".into()));return;}
+                    match self.mobile_view.send(&peer_id,&paths){Ok(v)=>self.mobile_send(v),Err(e)=>self.emit(DropEvent::MobileStatus(e))} return;
+                }
                 let Some(n)=&self.nearby else{self.emit(DropEvent::ProviderProblem("Prime Drop is off".into()));return;};
                 let Some(peer)=n.peers().into_iter().find(|p|p.id==peer_id) else{self.emit(DropEvent::ProviderProblem("Device is no longer nearby".into()));return;};
                 self.send_paths(peer_id,peer.name,paths,None);
             }
             DropCommand::Accept(id)=>{
+                if qs::owns_transfer(id){if let Some(value)=self.mobile_view.consent(id,true){self.mobile_send(value);}return;}
                 if self.offers.contains_key(&id){if let Some(n)=&self.nearby{n.accept(id,self.cfg.inbox.to_string_lossy().into_owned());}}
             }
             DropCommand::Decline(id)=>{
+                if qs::owns_transfer(id){if let Some(value)=self.mobile_view.consent(id,false){self.mobile_send(value);}return;}
                 if self.offers.contains_key(&id){if let Some(n)=&self.nearby{n.reject(id);}}
             }
         }
@@ -134,6 +179,7 @@ impl Worker {
             NativeReceipt::Dismissed(id,transfer)=>{
                 self.offers.remove(&id);self.active.remove(&transfer);self.emit(DropEvent::OfferDismissed(id));self.maybe_unload();
             }
+            NativeReceipt::Event(DropEvent::Peers(peers))=>{self.native_peers=peers;self.all_peers();}
             NativeReceipt::Event(event)=>{
                 match &event{
                     DropEvent::Offer(o)=>{self.active.insert(o.transfer);self.offers.insert(o.id,o.transfer);}
@@ -162,22 +208,29 @@ impl Worker {
             match message{
                 Some(WorkerMessage::Command(c))=>self.handle_command(c),
                 Some(WorkerMessage::Receipt(g,r))=>{if g==self.generation{self.handle_receipt(r);}}
+                Some(WorkerMessage::MobileReceipt(g,line))=>{if g==self.mobile_gen{self.mobile_receipt(line);}}
                 #[cfg(test)] Some(WorkerMessage::SendTestPeer{id,port,name,paths})=>self.send_paths(id,name,paths,Some(port)),
                 #[cfg(test)] Some(WorkerMessage::Probe(tx))=>{let _=tx.send(self.nearby.as_ref().map(|n|(n.id(),n.port())));}
                 Some(WorkerMessage::Shutdown)|None=>break,
             }
             if self.deadline.is_some_and(|d|Instant::now()>=d){self.off();}
         }
+        self.mobile_stop("Quick Share provider off");
         if let Some(n)=self.nearby.take(){n.stop();}
     }
 }
 /// Starts the idle command worker. All native sockets and runtime threads are
 /// created only after the user turns Prime Drop on.
+pub fn quickshare_availability()->String {
+    if !cfg!(windows){"Quick Share Windows provider unavailable on this platform".into()}
+    else if qs::installed_binary().is_none(){"Quick Share provider not installed".into()}
+    else {"Quick Share provider off".into()}
+}
 pub fn start(cfg:NativeDropConfig)->io::Result<NativeDropLink>{
     let (tx,rx)=mpsc::channel();
     let (events,event_rx)=async_channel::unbounded();
     let alive=Arc::new(AtomicBool::new(true));let mark=alive.clone();
-    let worker=Worker{cfg,tx:tx.clone(),events,nearby:None,generation:0,deadline:None,enabled:false,active:HashSet::new(),offers:HashMap::new()};
+    let worker=Worker{cfg,tx:tx.clone(),events,nearby:None,generation:0,deadline:None,enabled:false,active:HashSet::new(),offers:HashMap::new(),native_peers:Vec::new(),mobile:None,mobile_view:qs::Projection::default(),mobile_gen:0};
     std::thread::Builder::new().name("prime-drop-native".into()).spawn(move||{worker.run(rx);mark.store(false,Ordering::Release);})?;
     Ok(NativeDropLink{commands:NativeCommandSink(Arc::new(Sink{tx,alive})),events:event_rx})
 }

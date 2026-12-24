@@ -90,10 +90,11 @@ enum Command {
     OpenTerminalHere,
     ExtractHere,
     ExtractNamed,
+    CompressZip,
 }
 
 impl Command {
-    const ALL: [Command; 73] = [
+    const ALL: [Command; 74] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -167,6 +168,7 @@ impl Command {
         Command::OpenTerminalHere,
         Command::ExtractHere,
         Command::ExtractNamed,
+        Command::CompressZip,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -592,6 +594,9 @@ impl ExplorerPane {
                     before.push(Entry::command(Command::OpenTerminalHere as u32,"Open Terminal Here").with_icon("icons/square-terminal.svg"));
                 }
 
+                if archive_compressible(paths) && paths.iter().all(|path|self.filtered_entries.iter().any(|entry|entry.path==*path && matches!(entry.kind.as_str(),"file"|"dir"))) {
+                    before.push(Entry::command(Command::CompressZip as u32,t!("Compactar para ZIP")).with_icon("icons/archive.svg"));
+                }
                 if paths.len()==1 && self.filtered_entries.iter().any(|entry|entry.kind=="file"&&entry.path==paths[0])
                     && archive_extractable(&paths[0]) {
                     let name=super::preview_listing::archive_folder_name(std::path::Path::new(&paths[0]));
@@ -903,10 +908,14 @@ impl ExplorerPane {
                     if let Target::Background(path)=target {self.copy_as_text(vec![path],cx);return;}
                 }
                 if let Choice::Own(id)=choice {
+                    if Command::from_id(id)==Some(Command::CompressZip) {
+                        if let Target::Items(paths)=target {self.compress_to_zip(paths,cx);}
+                        return;
+                    }
                     if let Some(command @ (Command::ExtractHere|Command::ExtractNamed))=Command::from_id(id) {
                         if let Target::Items(paths)=target {
                             if let [path]=paths.as_slice() {
-                                self.extract_archive(path.clone(),command==Command::ExtractNamed,cx);
+                                self.extract_archive(path.clone(),command==Command::ExtractNamed,window,cx);
                             }
                         }
                         return;
@@ -1655,9 +1664,10 @@ impl ExplorerPane {
                 #[cfg(any(target_os="linux", windows))]
                 self.open_native_terminal(self.cwd.clone(),cx);
             }
+            Command::CompressZip => self.compress_to_zip(self.selected_paths(),cx),
             Command::ExtractHere | Command::ExtractNamed => {
                 if let [path]=self.selected_paths().as_slice() {
-                    self.extract_archive(path.clone(),command==Command::ExtractNamed,cx);
+                    self.extract_archive(path.clone(),command==Command::ExtractNamed,window,cx);
                 }
             }
             Command::TogglePreview => {self.preview_visible=!self.preview_visible;super::view::panels::remember_preview_shown(self.preview_visible,cx);cx.notify();},
@@ -1881,21 +1891,136 @@ mod tests {
 }
 
 
+fn archive_compressible(paths:&[String])->bool {
+    let sources=paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+    super::archive_create::selection_parent(&sources).is_some()
+}
 fn archive_extractable(path:&str)->bool {
     std::path::Path::new(path).is_absolute() &&
         (std::path::Path::new(path).extension().is_some_and(|ext|ext.eq_ignore_ascii_case("zip"))
         || super::preview_listing::is_other_archive(path))
 }
 impl ExplorerPane {
-    fn extract_archive(&mut self,path:String,named:bool,cx:&mut Context<Self>) {
+    fn compress_to_zip(&mut self,paths:Vec<String>,cx:&mut Context<Self>) {
+        if !archive_compressible(&paths) {return;}
+        self.set_status(StatusLevel::Info,t!("Compactando para ZIP…"));
+        let sources=paths.into_iter().map(std::path::PathBuf::from).collect::<Vec<_>>();
+        self.run_compression_op(t!("Compactação concluída").to_string(),cx,move||{
+            let mut report=super::file_ops::OpReport::default();
+            let landed=match super::preview_listing::compress_selected_to_zip(&sources) {
+                Ok(path)=>vec![path],
+                Err(error)=>{
+                    if error=="Compression cancelled" {report.cancelled_one();} else {report.failed(error);}
+                    Vec::new()
+                }
+            };
+            (report,landed)
+        });
+        cx.notify();
+    }
+    fn extract_archive(&mut self,path:String,named:bool,window:&mut Window,cx:&mut Context<Self>) {
+        self.extract_archive_attempt(path,named,None,window,cx);
+    }
+
+    fn extract_archive_attempt(
+        &mut self,path:String,named:bool,secret:Option<zeroize::Zeroizing<Vec<u8>>>,
+        window:&mut Window,cx:&mut Context<Self>,
+    ) {
         if !archive_extractable(&path) {return;}
         self.set_status(StatusLevel::Info,t!("Extraindo arquivo compactado…"));
-        self.run_fs_op(1,t!("Extração concluída").to_string(),cx,move||{
-            let mut report=super::file_ops::OpReport::default();
-            if let Err(error)=super::preview_listing::extract_archive_to_folder(std::path::Path::new(&path),named) {
-                report.failed(error);
-            }
-            report
+        let quiet=self.begin_own_operation();
+        let archive=path.clone();
+        let encrypted=secret.is_some();
+        let done=std::rc::Rc::new(std::cell::Cell::new(false));
+        if encrypted {
+            let done=done.clone();
+            cx.spawn(async move |this:WeakEntity<Self>,cx:&mut gpui::AsyncApp| {
+                while !done.get() {
+                    cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                    if done.get() {break;}
+                    if this.update(cx,|_,cx|cx.notify()).is_err(){break;}
+                }
+            }).detach();
+        }
+        let task=cx.background_spawn(async move {
+            super::preview_listing::extract_archive_with_password(
+                std::path::Path::new(&archive),named,secret.as_deref().map(|bytes|bytes.as_slice()),
+            )
+        });
+        cx.spawn_in(window,async move |this,cx| {
+            let result=task.await;
+            done.set(true);
+            this.update_in(cx,|pane,window,cx| {
+                drop(quiet);
+                pane.reload(cx);
+                pane.refresh_preview_listing(cx);
+                match result {
+                    Err(error) if error==super::archive_password::REQUIRED || error==super::archive_password::REJECTED => {
+                        let retry=error==super::archive_password::REJECTED;
+                        pane.prompt_archive_password(path,named,retry,window,cx);
+                    }
+                    other=>{
+                        let mut report=super::file_ops::OpReport::default();
+                        if let Err(error)=other {
+                            if error=="Extraction cancelled"{report.cancelled_one();}else{report.failed(error);}
+                        }
+                        let (level,text)=report.footer(1,t!("Extração concluída"));
+                        pane.set_status(level,text);
+                    }
+                }
+                cx.notify();
+            }).log_err();
+        }).detach();
+        cx.notify();
+    }
+
+    fn prompt_archive_password(
+        &mut self,path:String,named:bool,retry:bool,window:&mut Window,cx:&mut Context<Self>,
+    ) {
+        use gpui::ParentElement as _;
+        use gpui_component::{Sizable as _,WindowExt as _};
+        use gpui_component::input::{Input,InputState};
+        use gpui_component::dialog::DialogButtonProps;
+        let input=cx.new(|cx|InputState::new(window,cx).masked(true).placeholder(t!("Senha do arquivo")));
+        let weak=cx.entity().downgrade();
+        let submitted=std::rc::Rc::new(std::cell::Cell::new(false));
+        self.set_status(StatusLevel::Info,t!("Senha do arquivo necessária"));
+        window.open_dialog(cx,move |dialog,_window,_cx| {
+            let read_input=input.clone();
+            let clear_input=input.clone();
+            let submit= submitted.clone();
+            let closed=submitted.clone();
+            let launch=weak.clone();
+            let cancel=weak.clone();
+            let path=path.clone();
+            dialog.confirm()
+                .title(t!("Senha do arquivo necessária"))
+                .button_props(DialogButtonProps::default().ok_text(t!("Extrair")))
+                .child(if retry {t!("Senha incorreta ou arquivo criptografado danificado. Tente novamente.")}else{t!("Digite a senha para extrair o arquivo.")})
+                .child(Input::new(&input).small())
+                .on_ok(move |_,window,cx| {
+                    let value=read_input.read(cx).value();
+                    // A fresh dialog per attempt; no persistent input, no
+                    // log or command argument. Clear widget before starting
+                    // the worker, which drops the zeroized password bytes.
+                    let secret=zeroize::Zeroizing::new(value.as_bytes().to_vec());
+                    drop(value);
+                    read_input.update(cx,|input,cx|input.set_value("",window,cx));
+                    submit.set(true);
+                    launch.update(cx,|pane,cx|pane.extract_archive_attempt(
+                        path.clone(),named,Some(secret),window,cx
+                    )).log_err();
+                    true
+                })
+                .on_close(move |_,window,cx| {
+                    clear_input.update(cx,|input,cx|input.set_value("",window,cx));
+                    if !closed.get() {
+                        cancel.update(cx,|pane,cx|{
+                            pane.set_status(StatusLevel::Info,t!("Extração cancelada"));
+                            cx.notify();
+                        }).log_err();
+                    }
+                })
         });
         cx.notify();
     }

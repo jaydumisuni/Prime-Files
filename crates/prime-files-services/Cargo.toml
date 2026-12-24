@@ -30,6 +30,7 @@ prime-files-models = { path = "../prime-files-models" }
 prime-files-store  = { path = "../prime-files-store" }
 anyhow.workspace  = true
 serde.workspace   = true
+serde_json.workspace = true
 tracing.workspace = true
 time.workspace    = true
 async-channel = "2"
