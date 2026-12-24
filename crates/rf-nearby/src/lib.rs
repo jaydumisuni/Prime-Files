@@ -153,6 +153,8 @@ pub enum NetStatus {
 pub trait NearbyListener: Send + Sync {
     fn peers_changed(&self, peers: Vec<Peer>);
     fn offer(&self, offer: Offer);
+    /// A manual offer was declined or expired, and is no longer pending.
+    fn offer_dismissed(&self, _id:u64, _transfer:u64) {}
     /// A trusted device's files are being taken without asking ([`Config::auto_accept_trusted`]), into the inbox: the same record
     /// as an offer (its `id` is 0, there is nothing to answer); progress and the end follow under `offer.transfer`.
     fn receiving(&self, offer: Offer);
@@ -187,6 +189,11 @@ pub struct Nearby {
 impl Nearby {
     /// Starts listening (and, with `config.discovery`, advertising at [`Visibility::Trusted`] and browsing).
     pub fn start(config: Config, listener: Arc<dyn NearbyListener>) -> Result<Arc<Nearby>, NearbyError> {
+        Self::start_with_visibility(config,listener,Visibility::Trusted)
+    }
+
+    /// Starts with the caller's explicit visibility before listening or advertising.
+    pub fn start_with_visibility(config: Config, listener: Arc<dyn NearbyListener>, initial: Visibility) -> Result<Arc<Nearby>, NearbyError> {
         let net = |e: anyhow::Error| NearbyError::Network(format!("{e:#}"));
         let dir = PathBuf::from(&config.state_dir);
         let me = identity::Identity::load_or_create(&dir).map_err(|e| NearbyError::Io(format!("{e:#}")))?;
@@ -199,7 +206,7 @@ impl Nearby {
         };
         let inner = Arc::new(Inner {
             trust: Mutex::new(trust::TrustStore::load(&dir)),
-            vis: AtomicU8::new(Visibility::Trusted as u8),
+            vis: AtomicU8::new(initial as u8),
             vis_epoch: AtomicU64::new(0),
             peers: Mutex::new(HashMap::new()),
             offers: Mutex::new(HashMap::new()),

@@ -336,7 +336,7 @@ async fn receive(
             names.push(top);
         }
     }
-    let dest = if trusted && inner.cfg.auto_accept_trusted {
+    let (dest, receipt) = if trusted && inner.cfg.auto_accept_trusted {
         let offer = Offer {
             id: 0,
             transfer: tid,
@@ -348,8 +348,7 @@ async fn receive(
             file_count: items.iter().filter(|i| i.is_file()).count() as u64,
             total_bytes: total,
         };
-        inner.listener.receiving(offer);
-        Some(PathBuf::from(&inner.cfg.inbox))
+        (Some(PathBuf::from(&inner.cfg.inbox)), offer)
     } else {
         let offer = Offer {
             id: inner.next_id(),
@@ -366,10 +365,14 @@ async fn receive(
             proto::write_frame(ctl_send, &decline("the device is busy with other offers")).await?;
             return Err(Declined.into());
         }
-        let rx = inner.ask(offer);
+        let rx = inner.ask(offer.clone());
         let answer = tokio::time::timeout(DECISION, rx).await.ok().and_then(|r| r.ok()).flatten();
+        // The sender is removed on a user's decision; an expiry also has to
+        // retire it, so stale offers do not consume memory or stay on screen.
+        inner.decide(offer.id, None);
         inner.end_asking(&hello.id);
-        answer
+        if answer.is_none() { inner.listener.offer_dismissed(offer.id, offer.transfer); }
+        (answer, offer)
     };
     let Some(dest) = dest else {
         proto::write_frame(ctl_send, &decline("declined")).await?;
@@ -385,6 +388,9 @@ async fn receive(
         .map(|(i, s)| if !i.is_file() { 0 } else { std::fs::metadata(s).map(|m| m.len()).ok().filter(|&l| l <= i.size).unwrap_or(0) })
         .collect();
     proto::write_frame(ctl_send, &Answer { accept: true, reason: None, resume: resume.clone() }).await?;
+    // Both a user-approved and a trusted automatic acceptance now report
+    // the actual receiving transaction, after the destination and answer.
+    inner.listener.receiving(receipt);
     let started = std::time::Instant::now();
 
     let done = Arc::new(AtomicU64::new(resume.iter().sum()));
