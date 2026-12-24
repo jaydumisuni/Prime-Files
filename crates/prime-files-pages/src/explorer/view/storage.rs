@@ -2334,11 +2334,11 @@ impl ExplorerPane {
     }
 }
 
-/// A drive letter's path or a share's: what the walk can open.
+/// An absolute native filesystem path that the storage walk can open,
+/// rather than a virtual shell location or path relative to the process.
 pub(crate) fn on_disk(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    let drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
-    (drive || path.starts_with(r"\\")) && !crate::explorer::recycle_bin::is_recycle_bin(path)
+    std::path::Path::new(path).is_absolute()
+        && !crate::explorer::recycle_bin::is_recycle_bin(path)
 }
 
 #[cfg(test)]
@@ -2348,10 +2348,34 @@ mod tests {
 
     #[test]
     fn only_folders_on_a_disk_are_analyzed() {
-        assert!(on_disk("C:\\"));
-        assert!(on_disk("D:\\Projetos"));
-        assert!(on_disk(r"\\servidor\pasta"));
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("storage fixture");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(folder.is_dir());
+        assert!(on_disk(&folder.to_string_lossy()));
+
+        #[cfg(windows)]
+        {
+            assert!(on_disk(r"C:\"));
+            assert!(on_disk(r"D:\Projetos"));
+            assert!(on_disk(r"\\servidor\pasta"));
+            assert!(!on_disk("C:relative"));
+            assert!(!on_disk("/relative-to-current-drive"));
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert!(on_disk("/"));
+            assert!(on_disk("/home/projects"));
+            assert!(!on_disk(r"C:\"));
+            assert!(!on_disk(r"\\servidor\pasta"));
+        }
+
+        assert!(!on_disk("relative/folder"));
         assert!(!on_disk(crate::explorer::places::THIS_PC));
+        assert!(!on_disk(crate::explorer::recycle_bin::RECYCLE_BIN));
+        let phone = format!(r"{}\\?\usb#device", crate::explorer::places::THIS_PC);
+        assert!(!on_disk(&phone));
         assert!(!on_disk(""));
     }
 
