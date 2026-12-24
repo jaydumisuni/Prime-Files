@@ -87,6 +87,17 @@ impl OwnedStage {
     }
 }
 
+/// Publication is irreversible once the atomic rename succeeds. Never
+/// report an ordinary failed copy if only the directory flush failed.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub enum PublishReceipt {
+    /// Both affected directories were flushed after the rename.
+    Durable,
+    /// The name was published, but crash durability is not confirmed.
+    PublishedNotDurable(io::Error),
+}
+
 /// In-memory journal binding for a source version, stage and destination
 /// attachment. Persistence and reattachment requalification are caller
 /// responsibilities, not implemented by this type.
@@ -178,6 +189,60 @@ impl ResumeBinding {
             return Err(invalid("completed stage length differs from source"));
         }
         Ok(verified)
+    }
+
+    /// Publish a complete verified private stage under one unoccupied name.
+    /// Both directory handles must be independently owned/selected by the
+    /// caller. The stage directory must be private to the transfer; locking
+    /// coordinates cooperating writers, not arbitrary hostile processes.
+    /// No copy fallback or replacement is attempted. Final metadata policy
+    /// (attributes/timestamps) is the copy orchestrator's responsibility.
+    #[cfg(target_os = "linux")]
+    pub fn publish_linux(&self, source: &mut File, stage: &mut OwnedStage,
+        stage_dir: &File, stage_name: &std::ffi::OsStr,
+        destination_dir: &File, destination_name: &std::ffi::OsStr,
+        host: &str, mut should_stop: impl FnMut() -> bool) -> io::Result<PublishReceipt> {
+        use std::path::Component;
+        use rustix::fs::{RenameFlags, renameat_with, openat};
+        use super::transfer_admission::observe_linux_attachment;
+        let leaf = |name: &std::ffi::OsStr| {
+            let mut pieces = Path::new(name).components();
+            matches!(pieces.next(), Some(Component::Normal(part)) if part == name)
+                && pieces.next().is_none()
+        };
+        if !leaf(stage_name) || !leaf(destination_name)
+            || !stage_dir.metadata()?.is_dir() || !destination_dir.metadata()?.is_dir() {
+            return Err(invalid("publication requires held directories and single entry names"));
+        }
+        let current = observe_linux_attachment(&stage.file, host)?;
+        for dir in [stage_dir, destination_dir] {
+            if compare_volume(&current, &observe_linux_attachment(dir, host)?) != VolumeRelation::SameAttachment {
+                return Err(invalid("publication directories are not on the same attachment"));
+            }
+        }
+        // Ensure the completed content is durable before its name is moved.
+        // The final verification independently detects source/version changes.
+        stage.file.sync_all()?;
+        if self.verify(source, stage, &current, &mut should_stop)? != self.source.length {
+            return Err(invalid("cannot publish an incomplete stage"));
+        }
+        let named = File::from(openat(stage_dir, stage_name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?);
+        if identity(&named)? != self.stage || identity(&stage.file)? != self.stage {
+            return Err(invalid("stage entry no longer names the owned file"));
+        }
+        if should_stop() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "publication cancelled"));
+        }
+        renameat_with(stage_dir, stage_name, destination_dir, destination_name, RenameFlags::NOREPLACE)?;
+        // After this point the name is published. Attempt both flushes even
+        // if one fails; communicate that distinction to the orchestrator.
+        let stage_flush = stage_dir.sync_all();
+        let dest_flush = destination_dir.sync_all();
+        match stage_flush.and(dest_flush) {
+            Ok(()) => Ok(PublishReceipt::Durable),
+            Err(error) => Ok(PublishReceipt::PublishedNotDurable(error)),
+        }
     }
 
     /// The stage identity for a subsequent open on the same attachment.
@@ -465,6 +530,63 @@ mod tests {
         assert_eq!(partial, bytes[..partial.len()]);
         assert_eq!(binding.append_verified(&mut source, &mut stage, &volume(), || false).unwrap(), bytes.len() as u64);
         assert_eq!(fs::read(&dst).unwrap(), bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a local UUID-backed filesystem and Linux unique mount IDs; run in host qualification"]
+    fn native_publish_refuses_collision_then_renames_verified_stage() {
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let staging = dir.path().join("private");
+        fs::create_dir(&staging).unwrap();
+        let dest = dir.path().join("dest");
+        fs::create_dir(&dest).unwrap();
+        let src = dir.path().join("source");
+        fs::write(&src,b"actual source data").unwrap();
+        let mut source=File::open(&src).unwrap();
+        let path=staging.join("stage");
+        let mut stage=OwnedStage::create(&path).unwrap();
+        let b=ResumeBinding::capture_linux(&source,&stage,"local-test-host").unwrap();
+        let stage_dir=File::open(&staging).unwrap();
+        let dest_dir=File::open(&dest).unwrap();
+        let target=dest.join("final");
+        // Incomplete stage cannot be published, even at a free name.
+        assert!(b.publish_linux(&mut source,&mut stage,&stage_dir,OsStr::new("stage"),&dest_dir,OsStr::new("final"),"local-test-host",||false).is_err());
+        assert!(!target.exists());
+        b.resume_linux(&mut source,&mut stage,"local-test-host",||false).unwrap();
+        fs::write(&target,b"other person's file").unwrap();
+        assert!(b.publish_linux(&mut source,&mut stage,&stage_dir,OsStr::new("stage"),&dest_dir,OsStr::new("final"),"local-test-host",||false).is_err());
+        assert_eq!(fs::read(&target).unwrap(),b"other person's file");
+        assert_eq!(fs::read(&path).unwrap(),b"actual source data");
+        fs::remove_file(&target).unwrap();
+        assert!(matches!(b.publish_linux(&mut source,&mut stage,&stage_dir,OsStr::new("stage"),&dest_dir,OsStr::new("final"),"local-test-host",||false).unwrap(),PublishReceipt::Durable));
+        assert!(!path.exists());
+        assert_eq!(fs::read(&target).unwrap(),b"actual source data");
+        assert_eq!(fs::read(&src).unwrap(),b"actual source data");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a local UUID-backed filesystem and Linux unique mount IDs; run in host qualification"]
+    fn native_publish_refuses_replaced_stage_name_or_nested_destination() {
+        use std::ffi::OsStr;
+        let dir = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let src=dir.path().join("source");
+        fs::write(&src,b"source").unwrap();
+        let mut source=File::open(&src).unwrap();
+        let path=dir.path().join("stage");
+        let mut stage=OwnedStage::create(&path).unwrap();
+        let b=ResumeBinding::capture_linux(&source,&stage,"local-test-host").unwrap();
+        b.resume_linux(&mut source,&mut stage,"local-test-host",||false).unwrap();
+        let handle=File::open(dir.path()).unwrap();
+        assert!(b.publish_linux(&mut source,&mut stage,&handle,OsStr::new("stage"),&handle,OsStr::new("../outside"),"local-test-host",||false).is_err());
+        fs::rename(&path,dir.path().join("original")).unwrap();
+        fs::write(&path,b"stranger").unwrap();
+        assert!(b.publish_linux(&mut source,&mut stage,&handle,OsStr::new("stage"),&handle,OsStr::new("final"),"local-test-host",||false).is_err());
+        assert_eq!(fs::read(&path).unwrap(),b"stranger");
+        assert_eq!(fs::read(dir.path().join("original")).unwrap(),b"source");
+        assert!(!dir.path().join("final").exists());
     }
 
     #[test]
