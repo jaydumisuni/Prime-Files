@@ -1261,6 +1261,7 @@ pub(super) static STRINGS: &[(&str, &str, &str)] = &[
     ("Grupos em cartões", "Groups in cards", "Grupos en tarjetas"),
     ("Cada grupo num cartão, como no One Commander.", "Each group in a card, as in One Commander.", "Cada grupo en una tarjeta, como en One Commander."),
     ("O estilo da barra lateral, o que ela lista e como aparece.", "The sidebar's style, what it lists and how it looks.", "El estilo de la barra lateral, lo que muestra y cómo se ve."),
+    ("Tempo restante", "ETA", "Tiempo restante"),
     ("Velocidade", "Speed", "Velocidad"),
     ("Faixas de áudio", "Audio tracks", "Pistas de audio"),
     ("Faixa {n}", "Track {n}", "Pista {n}"),

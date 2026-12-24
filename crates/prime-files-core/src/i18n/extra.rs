@@ -8565,6 +8565,7 @@ pub(super) static EXTRA: &[(&str, [&str; 6])] = &[
             "侧边栏的样式、列出的内容和外观。",
         ],
     ),
+    ("Tempo restante", ["Temps restant", "Restzeit", "Tempo rimanente", "Осталось", "残り時間", "剩余时间"]),
     ("Velocidade", ["Vitesse", "Geschwindigkeit", "Velocità", "Скорость", "再生速度", "播放速度"]),
     ("Faixas de áudio", ["Pistes audio", "Audiospuren", "Tracce audio", "Звуковые дорожки", "音声トラック", "音轨"]),
     ("Faixa {n}", ["Piste {n}", "Spur {n}", "Traccia {n}", "Дорожка {n}", "トラック {n}", "音轨 {n}"]),

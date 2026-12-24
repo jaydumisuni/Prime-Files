@@ -327,6 +327,7 @@ pub struct ExplorerPane {
     // Transient message shown in the footer status bar.
     /// Transient message shown in the footer status bar.
     pub status_message: Option<StatusMessage>,
+    pub(crate) transfer_status: Option<String>,
 
     // File operations (`docs/explorer-essentials.md` §1)
     /// Where a trashed item's origin is recorded, on platforms with no OS trash
@@ -737,6 +738,7 @@ impl ExplorerPane {
             preview_width: Default::default(),
             preview_pan: None,
             status_message: None,
+            transfer_status: None,
             trash_ledger,
             #[cfg(target_os = "linux")]
             copy_store: None,

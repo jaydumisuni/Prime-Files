@@ -979,25 +979,35 @@ impl ExplorerPane {
         cx.spawn({
             let done = done.clone();
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let started = std::time::Instant::now();
+                let mut rate = super::transfer_rate::TransferRate::default();
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                     if done.get() {
                         return;
                     }
                     let Some((count, copied, total)) = prime_files_services::fs::ops::transfers::summary() else {
+                        rate.reset();
+                        if this.update(cx, |pane, cx| {
+                            if pane.transfer_status.take().is_some() { cx.notify(); }
+                        }).is_err() { return; }
                         continue;
                     };
-                    let percent = if total > 0 { copied.saturating_mul(100) / total } else { 0 };
+                    let (speed, eta) = rate.sample(started.elapsed(), count, copied, total);
+                    let percent = if total > 0 { ((copied as u128 * 100) / total as u128).min(100).to_string() } else { "—".into() };
                     let text = tf!(
                         "Copiando {count} arquivo(s)… {percent}% ({copied} de {total})",
                         count = count,
                         percent = percent,
                         copied = super::preview_listing::human_size(copied),
-                        total = super::preview_listing::human_size(total),
+                        total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
                     );
+                    let speed = speed.map(|bytes| format!("{}/s", super::preview_listing::human_size(bytes))).unwrap_or_else(|| "—".into());
+                    let eta = eta.map(super::transfer_rate::eta_clock).unwrap_or_else(|| "—".into());
+                    let text = format!("{speed} · {} {eta} · {text}", t!("Tempo restante"));
                     if this
                         .update(cx, |pane, cx| {
-                            pane.set_status(StatusLevel::Info, text);
+                            pane.transfer_status = Some(text);
                             cx.notify();
                         })
                         .is_err()
@@ -1028,6 +1038,7 @@ impl ExplorerPane {
                     // (its own menu and keys), which the reload does not read.
                     pane.refresh_preview_listing(cx);
                     pane.landed(&landed, cx);
+                    pane.transfer_status = None;
                     pane.set_status(level, text);
                     cx.notify();
                 }) {

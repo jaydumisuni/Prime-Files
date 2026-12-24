@@ -677,6 +677,18 @@ fn render_body(
             .children(sides),
     );
 
+    let body = body.when_some(page.transfer_status.clone(), |body, text| {
+        body.child(div()
+            .flex_shrink_0()
+            .w_full()
+            .min_w(px(0.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .text_xs()
+            .text_color(rgb(theme::fg_secondary()))
+            .bg(gpui::rgba(theme::surface(theme::footer_bg(),theme::Surface::Chrome)))
+            .child(text))
+    });
     let quick = quick_bar::render(page, window, cx).into_any_element();
     let body = if chrome.bottom {
         let amount = page.bottom_reveal.amount();

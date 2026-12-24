@@ -861,6 +861,7 @@ pub(super) static HUNGARIAN: &[(&str, &str)] = &[
     ("Grupos em cartões", "Csoportok kártyákon"),
     ("Cada grupo num cartão, como no One Commander.", "Minden csoport egy kártyán, mint a One Commanderben."),
     ("O estilo da barra lateral, o que ela lista e como aparece.", "Az oldalsáv stílusa, mit mutat és hogyan néz ki."),
+    ("Tempo restante", "Hátralévő idő"),
     ("Velocidade", "Sebesség"),
     ("Faixas de áudio", "Hangsávok"),
     ("Faixa {n}", "{n}. sáv"),

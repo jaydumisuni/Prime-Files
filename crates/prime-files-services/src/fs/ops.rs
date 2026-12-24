@@ -183,7 +183,8 @@ pub mod transfers {
     }
 
     /// The copies under way: how many, and their (written, total) bytes
-    /// summed.
+    /// summed. A zero total signals an active transfer whose total is not
+    /// yet known, so the aggregate must not advertise a misleading ETA.
     pub fn summary() -> Option<(usize, u64, u64)> {
         let active = active();
         if active.is_empty() {
@@ -194,6 +195,7 @@ pub mod transfers {
             .fold((0u64, 0u64), |(copied, total), (one_copied, one_total)| {
                 (copied.saturating_add(*one_copied), total.saturating_add(*one_total))
             });
+        let total = if active.values().any(|(_, size)| *size == 0) { 0 } else { total };
         Some((active.len(), copied, total))
     }
 

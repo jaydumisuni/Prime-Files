@@ -857,6 +857,7 @@ pub(super) static ARABIC: &[(&str, &str)] = &[
     ("Grupos em cartões", "المجموعات في بطاقات"),
     ("Cada grupo num cartão, como no One Commander.", "كل مجموعة في بطاقة، كما في One Commander."),
     ("O estilo da barra lateral, o que ela lista e como aparece.", "نمط الشريط الجانبي، وما يعرضه، وكيف يبدو."),
+    ("Tempo restante", "الوقت المتبقي"),
     ("Velocidade", "السرعة"),
     ("Faixas de áudio", "المسارات الصوتية"),
     ("Faixa {n}", "المسار {n}"),

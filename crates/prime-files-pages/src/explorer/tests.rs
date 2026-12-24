@@ -4345,6 +4345,7 @@ async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mu
     std::fs::write(&nested, "real nested preview").unwrap();
     let nested_text = nested.to_string_lossy().into_owned();
     let window = open_pane_at(cx, dir.path());
+    cx.background_executor.timer(Duration::from_millis(50)).await;
     cx.run_until_parked();
 
     // A clean nested hit disappears from the restored root, as must its
@@ -4356,6 +4357,8 @@ async fn clearing_recursive_search_releases_only_clean_orphaned_previews(cx: &mu
             set_recursive_hit(pane, &nested, "file");
             pane.open_preview(nested_text.clone(), window, cx);
         }).unwrap();
+        // Follow the existing real text preview test's clock/worker pattern.
+        cx.background_executor.timer(Duration::from_millis(50)).await;
         cx.run_until_parked();
         window.update(cx, |pane, _, cx| {
             let editor = pane.preview_editor.clone().expect("real text editor loaded");
