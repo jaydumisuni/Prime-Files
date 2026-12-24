@@ -718,6 +718,21 @@ pub struct CopyJobList {
     pub unreadable: usize,
 }
 
+impl CopyJobList {
+    /// Select only a job in the chosen directory, optionally narrowed by exact
+    /// copied source. Never choose silently between multiple jobs.
+    pub fn select(&self,directory:&Path,source:Option<&Path>) -> io::Result<Option<&CopyJobHint>> {
+        let directory=std::path::absolute(directory)?;
+        let source=source.map(std::path::absolute).transpose()?;
+        let mut matches=self.jobs.iter().filter(|job|
+            job.destination.parent()==Some(directory.as_path())
+                && source.as_ref().is_none_or(|src|*src==job.source));
+        let first=matches.next();
+        if matches.next().is_some() {return Err(invalid("multiple interrupted copies match"));}
+        Ok(first)
+    }
+}
+
 /// Read durable path hints. Unknown/legacy records do not grant access, and
 /// all actual resume operations still re-verify original source and target.
 pub fn list_copy_jobs(store:&dyn prime_files_store::KvStore) -> io::Result<CopyJobList> {
@@ -1153,6 +1168,22 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(),b"other file");
         assert_eq!(fs::read(&src).unwrap(),bytes);
         assert!(ResumeBinding::recover(&store,"cancel_fixture").unwrap().is_none());
+    }
+
+    #[test]
+    fn job_selection_requires_exact_directory_and_disambiguates_by_source() {
+        let hint=|id:&str,source:&str,destination:&str|CopyJobHint {
+            id:id.into(),source:source.into(),destination:destination.into(),
+        };
+        let jobs=||CopyJobList {jobs:vec![
+            hint("a","/work/a","/target/a"),
+            hint("b","/work/b","/target/b"),
+            hint("c","/work/c","/elsewhere/c"),
+        ],unreadable:0};
+        assert!(jobs().select(Path::new("/target"),None).is_err());
+        assert_eq!(jobs().select(Path::new("/target"),Some(Path::new("/work/b"))).unwrap().unwrap().id,"b");
+        assert!(jobs().select(Path::new("/target"),Some(Path::new("/work/c"))).unwrap().is_none());
+        assert_eq!(jobs().select(Path::new("/elsewhere"),None).unwrap().unwrap().id,"c");
     }
 
     #[test]

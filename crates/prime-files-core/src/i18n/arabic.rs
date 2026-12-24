@@ -3,6 +3,15 @@
 //! survive.
 
 pub(super) static ARABIC: &[(&str, &str)] = &[
+    ("Colar com retomada", "لصق مع إمكانية الاستئناف"),
+    ("Retomar cópia interrompida", "استئناف النسخ المتوقف"),
+    ("Copie um arquivo para usar a retomada", "انسخ ملفًا واحدًا لاستخدام الاستئناف"),
+    ("Cópia concluída", "اكتمل النسخ"),
+    ("Nenhuma cópia interrompida nesta pasta", "لا توجد عملية نسخ متوقفة في هذا المجلد"),
+    ("Cópia publicada; verifique a finalização", "تم إظهار الملف المنسوخ؛ تحقق من اكتمال العملية"),
+    ("Cópia pausada; use Retomar cópia interrompida", "تم إيقاف النسخ مؤقتًا؛ استخدم استئناف النسخ المتوقف"),
+    ("Cópia não concluída", "لم يكتمل النسخ"),
+    ("Pausar cópia", "إيقاف النسخ مؤقتًا"),
     ("Salvar", "حفظ"),
     ("Salvando para {app} ({title})", "الحفظ لـ {app} ({title})"),
     ("Abra a pasta, confira o nome e clique em Salvar. Esc devolve a janela do Windows.", "افتح المجلد وتحقق من الاسم ثم انقر حفظ. Esc يعيد نافذة Windows."),

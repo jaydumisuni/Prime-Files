@@ -4,6 +4,15 @@
 //! that every key has a row here and that placeholders survive.
 
 pub(super) static EXTRA: &[(&str, [&str; 6])] = &[
+    ("Colar com retomada", ["Coller avec reprise", "Einfügen mit Fortsetzung", "Incolla con ripresa", "Вставить с возможностью продолжения", "再開可能な貼り付け", "可续传粘贴"]),
+    ("Retomar cópia interrompida", ["Reprendre la copie interrompue", "Unterbrochenen Kopiervorgang fortsetzen", "Riprendi copia interrotta", "Продолжить прерванное копирование", "中断したコピーを再開", "恢复中断的复制"]),
+    ("Copie um arquivo para usar a retomada", ["Copiez un fichier pour utiliser la reprise", "Eine Datei kopieren, um die Fortsetzung zu nutzen", "Copia un file per usare la ripresa", "Скопируйте один файл для продолжения", "再開機能を使うにはファイルを1つコピーしてください", "请复制一个文件以使用续传"]),
+    ("Cópia concluída", ["Copie terminée", "Kopiervorgang abgeschlossen", "Copia completata", "Копирование завершено", "コピー完了", "复制完成"]),
+    ("Nenhuma cópia interrompida nesta pasta", ["Aucune copie interrompue dans ce dossier", "Kein unterbrochener Kopiervorgang in diesem Ordner", "Nessuna copia interrotta in questa cartella", "В этой папке нет прерванных копирований", "このフォルダーに中断したコピーはありません", "此文件夹中没有中断的复制"]),
+    ("Cópia publicada; verifique a finalização", ["Copie publiée ; vérifiez la finalisation", "Kopie veröffentlicht; Abschluss prüfen", "Copia pubblicata; verifica il completamento", "Копия опубликована; проверьте завершение", "コピーを公開しました。完了を確認してください", "副本已发布，请检查是否完成"]),
+    ("Cópia pausada; use Retomar cópia interrompida", ["Copie en pause ; utilisez Reprendre la copie interrompue", "Kopiervorgang pausiert; wählen Sie Unterbrochenen Kopiervorgang fortsetzen", "Copia in pausa; usa Riprendi copia interrotta", "Копирование приостановлено; выберите Продолжить прерванное копирование", "コピーを一時停止しました。「中断したコピーを再開」を使用してください", "复制已暂停，请使用“恢复中断的复制”"]),
+    ("Cópia não concluída", ["Copie non terminée", "Kopiervorgang nicht abgeschlossen", "Copia non completata", "Копирование не завершено", "コピー未完了", "复制未完成"]),
+    ("Pausar cópia", ["Mettre la copie en pause", "Kopiervorgang pausieren", "Metti in pausa la copia", "Приостановить копирование", "コピーを一時停止", "暂停复制"]),
     ("Salvar", ["Enregistrer", "Speichern", "Salva", "Сохранить", "保存", "保存"]),
     ("Salvando para {app} ({title})", ["Enregistrement pour {app} ({title})", "Speichern für {app} ({title})", "Salvataggio per {app} ({title})", "Сохранение для {app} ({title})", "{app} の保存（{title}）", "正在为 {app} 保存（{title}）"]),
     ("Abra a pasta, confira o nome e clique em Salvar. Esc devolve a janela do Windows.", ["Ouvrez le dossier, vérifiez le nom et cliquez sur Enregistrer. Échap rend la fenêtre de Windows.", "Ordner öffnen, Namen prüfen und auf Speichern klicken. Esc bringt das Windows-Fenster zurück.", "Apri la cartella, controlla il nome e fai clic su Salva. Esc riporta la finestra di Windows.", "Откройте папку, проверьте имя и нажмите «Сохранить». Esc вернёт окно Windows.", "フォルダーを開き、名前を確認して［保存］をクリックします。Esc で Windows の画面に戻ります。", "打开文件夹，确认名称并单击“保存”。按 Esc 返回 Windows 对话框。"]),

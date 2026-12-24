@@ -208,6 +208,13 @@ pub fn render(
                 .whitespace_nowrap()
                 .child(status),
         )
+        .when(prime_files_services::fs::ops::transfers::can_pause(), |bar| {
+            bar.child(bar_button("bar-pause-copy",Icon::new(Icon::empty()).path(SharedString::from("icons/pause-copy.svg")),
+                t!("Pausar cópia").to_string(),false).on_click(cx.listener(|_page,_,_,cx|{
+                    prime_files_services::fs::ops::transfers::pause_resumable();
+                    cx.notify();
+                })))
+        })
         .when(prime_files_services::fs::ops::transfers::can_cancel(), |bar| {
             bar.child(
                 bar_button("bar-cancel-copy", Icon::new(IconName::Close), t!("Cancelar").to_string(), false).on_click(

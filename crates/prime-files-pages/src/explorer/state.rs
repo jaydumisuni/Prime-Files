@@ -332,6 +332,8 @@ pub struct ExplorerPane {
     /// index of their own — or why it cannot be, which has to stop a delete
     /// rather than let one through unrecorded.
     pub(crate) trash_ledger: TrashLedger,
+    #[cfg(target_os = "linux")]
+    pub(crate) copy_store: Option<Arc<dyn prime_files_store::KvStore>>,
     /// In-progress inline rename of a listing row, if any.
     pub(crate) renaming: Option<super::file_ops::RenameState>,
     /// The path bar while it is a text field (double click on it), if open.
@@ -734,6 +736,8 @@ impl ExplorerPane {
             preview_pan: None,
             status_message: None,
             trash_ledger,
+            #[cfg(target_os = "linux")]
+            copy_store: None,
             renaming: None,
             path_edit: None,
             drag_candidate: None,

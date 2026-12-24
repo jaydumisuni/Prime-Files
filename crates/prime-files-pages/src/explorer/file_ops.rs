@@ -596,6 +596,8 @@ pub(crate) struct OpReport {
     leftovers: Vec<Leftover>,
     /// Items the person stopped. Not failures: nothing went wrong with them.
     cancelled: usize,
+    /// Explicit resumable-copy result, preserving the ordinary paste footer.
+    copy_note: Option<(StatusLevel,String)>,
 }
 
 impl OpReport {
@@ -642,6 +644,7 @@ impl OpReport {
                 tf!("{failed} de {total} falharam", failed = self.failures.len(), total = total),
             );
         }
+        if let Some((level,text))=&self.copy_note {return (*level,text.clone());}
         if self.cancelled > 0 {
             return (
                 StatusLevel::Warning,
@@ -1446,6 +1449,107 @@ impl ExplorerPane {
             .map(PathBuf::from)
             .collect();
         (!paths.is_empty()).then_some((ClipMode::Copy, paths))
+    }
+
+    /// Explicit resumable paste of one regular file. The normal paste path
+    /// remains unchanged, including cut/overwrite and recursive semantics.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn paste_resumable_here(&mut self,cx:&mut Context<Self>) {
+        let Some(store)=self.copy_store.clone() else {return};
+        let Some((ClipMode::Copy,paths))=self.read_clipboard(cx) else {
+            self.set_status(StatusLevel::Warning,t!("Copie um arquivo para usar a retomada"));
+            cx.notify();return;
+        };
+        let [src]=paths.as_slice() else {
+            self.set_status(StatusLevel::Warning,t!("Copie um arquivo para usar a retomada"));
+            cx.notify();return;
+        };
+        let Some(name)=src.file_name() else {return};
+        let src=src.clone();
+        let dst=PathBuf::from(&self.cwd).join(name);
+        self.run_resumable_job(store,Some((src,dst)),cx);
+    }
+
+    /// Explicit resume in the open destination folder. If there is more than
+    /// one interrupted copy, the original source on the clipboard selects it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn resume_copy_here(&mut self,cx:&mut Context<Self>) {
+        let Some(store)=self.copy_store.clone() else {return};
+        self.run_resumable_job(store,None,cx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn run_resumable_job(&mut self,store:std::sync::Arc<dyn prime_files_store::KvStore>,
+        start:Option<(PathBuf,PathBuf)>,cx:&mut Context<Self>) {
+        use prime_files_services::fs::owned_stage::{
+            CopyJobOutcome,prepare_copy_path_linux,continue_copy_path_linux,discard_copy_path_linux,list_copy_jobs,
+        };
+        let cwd=PathBuf::from(&self.cwd);
+        let selected_source=self.read_clipboard(cx).and_then(|(mode,paths)| {
+            if mode==ClipMode::Copy && paths.len()==1 {paths.into_iter().next()} else {None}
+        });
+        self.run_fs_op_with(1,t!("Cópia concluída").to_string(),cx,move||{
+            use std::io::{self,Read};
+            let _batch=ops::transfers::Batch::begin();
+            let pause=ops::transfers::ResumableBatch::begin();
+            let mut report=OpReport::default();
+            let result=(|| -> io::Result<Option<(PathBuf,bool)>> {
+                let host=std::fs::read_to_string("/etc/machine-id")?;
+                let host=host.trim();
+                let (id,src,dst)=if let Some((src,dst))=start {
+                    let mut nonce=[0u8;16];
+                    std::fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+                    let id=nonce.iter().map(|b|format!("{b:02x}")).collect::<String>();
+                    prepare_copy_path_linux(store.as_ref(),&id,&src,&dst,host)?;
+                    (id,src,dst)
+                } else {
+                    let jobs=list_copy_jobs(store.as_ref())?;
+                    let chosen=match jobs.select(&cwd,None) {
+                        Ok(choice)=>choice,
+                        Err(_)=>jobs.select(&cwd,selected_source.as_deref())?,
+                    };
+                    let Some(chosen)=chosen else {
+                        report.copy_note=Some((StatusLevel::Warning,t!("Nenhuma cópia interrompida nesta pasta").to_string()));
+                        return Ok(None);
+                    };
+                    (chosen.id.clone(),chosen.source.clone(),chosen.destination.clone())
+                };
+                match continue_copy_path_linux(store.as_ref(),&id,&src,&dst,host,
+                    ||pause.paused()||ops::transfers::batch_cancelled())? {
+                    CopyJobOutcome::Published=>Ok(Some((dst,true))),
+                    CopyJobOutcome::PublishedNeedsAttention(error)=>{
+                        report.applied(Applied::leftover(format!("{}: {error}",t!("Cópia publicada; verifique a finalização")),dst.clone()));
+                        Ok(Some((dst,false)))
+                    }
+                    CopyJobOutcome::Paused=>{
+                        if ops::transfers::batch_cancelled() {
+                            discard_copy_path_linux(store.as_ref(),&id,&src,&dst,host)?;
+                            report.cancelled+=1;
+                        } else {
+                            report.copy_note=Some((StatusLevel::Warning,t!("Cópia pausada; use Retomar cópia interrompida").to_string()));
+                        }
+                        Ok(None)
+                    }
+                }
+            })();
+            let landed=match result {
+                Ok(value)=>value,
+                Err(error)=>{
+                    tracing::warn!("resumable copy: {error}");
+                    report.copy_note=Some((StatusLevel::Error,format!("{}: {error}",t!("Cópia não concluída"))));
+                    None
+                }
+            };
+            (report,landed)
+        },move|landed,_|{
+            match landed {
+                Some((dst,undoable))=>{
+                    if undoable {remember(Undo::Copied(vec![dst.clone()]));}
+                    vec![dst]
+                }
+                None=>Vec::new(),
+            }
+        });
     }
 
     /// Pastes the clipboard contents into the current directory, prompting for

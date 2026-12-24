@@ -398,6 +398,8 @@ impl ExplorerPage {
     // Subscribes to a tab's navigation events, keyed by its entity id so the map
     // stays consistent regardless of pane/tab position.
     fn subscribe_tab(&mut self, tab: &Entity<ExplorerPane>, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
+        tab.update(cx, |pane, _| pane.copy_store=self.store.clone());
         let subscription = cx.subscribe(tab, Self::on_pane_event);
         self.tab_subscriptions.insert(tab.entity_id(), subscription);
     }

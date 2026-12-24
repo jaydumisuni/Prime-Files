@@ -4,6 +4,15 @@
 //! has a row here. Sorted by key to keep duplicates easy to spot.
 
 pub(super) static STRINGS: &[(&str, &str, &str)] = &[
+    ("Pausar cópia", "Pause copy", "Pausar copia"),
+    ("Cópia não concluída", "Copy not completed", "Copia no completada"),
+    ("Cópia pausada; use Retomar cópia interrompida", "Copy paused; use Resume interrupted copy", "Copia pausada; usa Reanudar copia interrumpida"),
+    ("Cópia publicada; verifique a finalização", "Copy published; check completion", "Copia publicada; comprueba la finalización"),
+    ("Nenhuma cópia interrompida nesta pasta", "No interrupted copy in this folder", "No hay copia interrumpida en esta carpeta"),
+    ("Cópia concluída", "Copy complete", "Copia completada"),
+    ("Copie um arquivo para usar a retomada", "Copy one file to use resume", "Copia un archivo para usar la reanudación"),
+    ("Retomar cópia interrompida", "Resume interrupted copy", "Reanudar copia interrumpida"),
+    ("Colar com retomada", "Paste with resume", "Pegar con reanudación"),
     ("Salvar", "Save", "Guardar"),
     ("Salvando para {app} ({title})", "Saving for {app} ({title})", "Guardando para {app} ({title})"),
     ("Abra a pasta, confira o nome e clique em Salvar. Esc devolve a janela do Windows.", "Open the folder, check the name and click Save. Esc brings back the Windows dialog.", "Abre la carpeta, revisa el nombre y haz clic en Guardar. Esc devuelve la ventana de Windows."),

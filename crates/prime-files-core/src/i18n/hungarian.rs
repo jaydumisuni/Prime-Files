@@ -3,6 +3,15 @@
 //! survive.
 
 pub(super) static HUNGARIAN: &[(&str, &str)] = &[
+    ("Colar com retomada", "Beillesztés folytatási lehetőséggel"),
+    ("Retomar cópia interrompida", "Megszakított másolás folytatása"),
+    ("Copie um arquivo para usar a retomada", "A folytatáshoz másoljon egy fájlt"),
+    ("Cópia concluída", "Másolás kész"),
+    ("Nenhuma cópia interrompida nesta pasta", "Nincs megszakított másolás ebben a mappában"),
+    ("Cópia publicada; verifique a finalização", "A másolat létrejött; ellenőrizze a befejezést"),
+    ("Cópia pausada; use Retomar cópia interrompida", "Másolás szüneteltetve; használja a Megszakított másolás folytatása lehetőséget"),
+    ("Cópia não concluída", "A másolás nem fejeződött be"),
+    ("Pausar cópia", "Másolás szüneteltetése"),
     ("Salvar", "Mentés"),
     ("Salvando para {app} ({title})", "Mentés ehhez: {app} ({title})"),
     ("Abra a pasta, confira o nome e clique em Salvar. Esc devolve a janela do Windows.", "Nyissa meg a mappát, ellenőrizze a nevet, és kattintson a Mentésre. Az Esc visszaadja a Windows ablakát."),

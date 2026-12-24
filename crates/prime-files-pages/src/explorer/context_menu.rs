@@ -83,10 +83,12 @@ enum Command {
     AnalyzeStorage,
     AnalyzeStorageHere,
     ColumnCreated,
+    PasteResumable,
+    ResumeCopy,
 }
 
 impl Command {
-    const ALL: [Command; 66] = [
+    const ALL: [Command; 68] = [
         Command::ViewList,
         Command::ViewGrid,
         Command::ViewTree,
@@ -153,6 +155,8 @@ impl Command {
         Command::AnalyzeStorage,
         Command::AnalyzeStorageHere,
         Command::ColumnCreated,
+        Command::PasteResumable,
+        Command::ResumeCopy,
     ];
 
     fn from_id(id: u32) -> Option<Self> {
@@ -1409,6 +1413,14 @@ impl ExplorerPane {
             })
             .with_icon("icons/external-link.svg"),
         ];
+        #[cfg(target_os = "linux")]
+        if self.copy_store.is_some() && std::path::Path::new(&self.cwd).is_absolute() {
+            entries.push(Entry::Separator);
+            entries.push(Entry::command(Command::PasteResumable as u32,t!("Colar com retomada"))
+                .with_icon("icons/clipboard.svg").enabled(self.can_paste(cx)));
+            entries.push(Entry::command(Command::ResumeCopy as u32,t!("Retomar cópia interrompida"))
+                .with_icon("icons/clipboard.svg"));
+        }
         if super::view::storage::on_disk(&self.cwd) {
             entries.push(
                 Entry::command(Command::AnalyzeStorageHere as u32, t!("Analisar o espaço desta pasta"))
@@ -1558,6 +1570,14 @@ impl ExplorerPane {
             Command::SortDescending => self.set_sort(self.sort_key, false, cx),
             Command::Refresh => self.reload(cx),
             Command::Paste => self.paste_into_cwd(window, cx),
+            Command::PasteResumable => {
+                #[cfg(target_os = "linux")]
+                self.paste_resumable_here(cx);
+            }
+            Command::ResumeCopy => {
+                #[cfg(target_os = "linux")]
+                self.resume_copy_here(cx);
+            }
             Command::NewFolder => self.create_new_folder(window, cx),
             Command::GroupNone => self.set_group_by(GroupBy::None, cx),
             Command::GroupKind => self.set_group_by(GroupBy::Kind, cx),
