@@ -8,3 +8,7 @@ pub mod search;
 /// Syntax highlighting backed by `syntect`, mapped to GPUI colors.
 #[cfg(feature = "gui")]
 pub mod syntax;
+
+/// Native Prime Drop provider using the existing Ferry transport.
+#[cfg(feature = "nearby")]
+pub mod nearby_provider;

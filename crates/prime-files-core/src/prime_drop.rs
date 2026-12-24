@@ -35,6 +35,8 @@ impl DropState {
     pub fn paths(&self) -> &[PathBuf] { &self.paths }
     pub fn show(&mut self, now: u64) { self.visible = true; self.touch(now); }
     pub fn hide(&mut self) { self.visible = false; }
+    /// Provider visibility expiration is independent of popup inactivity.
+    pub fn end_visibility(&mut self) { self.enabled=false; self.expires_at=None; }
     pub fn touch(&mut self, now: u64) { self.last_activity = now; }
     pub fn set_enabled(&mut self, enabled: bool, now: u64) {
         self.enabled = enabled;
@@ -129,7 +131,7 @@ pub enum DropEvent {
     Sending { transfer: u64, peer_id: String, peer_name: String, names: Vec<String>, total_bytes: u64 },
     Progress { transfer: u64, done: u64, total: u64 },
     Finished { transfer: u64, success: bool },
-    Disconnected,
+    ProviderSessionStarted, ProviderReady, ProviderProblem(String), VisibilityEnded, Disconnected,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropTransfer {
@@ -148,7 +150,7 @@ impl DropTransfer {
 /// peer discovery, accepted transfers, retries, and verified writes.
 #[derive(Default, Debug)]
 pub struct DropPresentation {
-    pub peers: Vec<DropPeer>, pub offer: Option<DropOffer>,
+    pub peers: Vec<DropPeer>, pub offer: Option<DropOffer>, pub problem: Option<String>,
     queued_offers: std::collections::VecDeque<DropOffer>,
     pub sending: Option<DropTransfer>, pub receiving: Option<DropTransfer>,
 }
@@ -185,6 +187,10 @@ impl DropPresentation {
                     if item.transfer==transfer && item.finished.is_none() {item.finished=Some(success);}
                 }
             }
+            DropEvent::ProviderSessionStarted=>*self=Self::default(),
+            DropEvent::ProviderReady=>self.problem=None,
+            DropEvent::ProviderProblem(reason)=>self.problem=Some(reason),
+            DropEvent::VisibilityEnded=>{},
             DropEvent::Disconnected=> {
                 self.peers.clear(); self.offer=None; self.queued_offers.clear();
                 for item in [&mut self.receiving,&mut self.sending].into_iter().flatten() {

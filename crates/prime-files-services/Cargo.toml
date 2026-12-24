@@ -18,11 +18,13 @@ path = "src/prime_files_services.rs"
 bench = false
 
 [features]
+nearby = ["dep:rf-nearby"]
 # `syntax` produces gpui colors, so it (and its heavy syntect dependency) is
 # gated behind `gui`. fs/search build without any UI toolkit.
 gui = ["dep:gpui", "dep:syntect"]
 
 [dependencies]
+rf-nearby = { path = "../rf-nearby", optional = true }
 prime-files-core   = { path = "../prime-files-core" }
 prime-files-models = { path = "../prime-files-models" }
 prime-files-store  = { path = "../prime-files-store" }
