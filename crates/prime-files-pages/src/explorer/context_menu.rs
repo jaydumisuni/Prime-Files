@@ -312,6 +312,30 @@ const BOOKMARK_GROUP_IDS: u32 = 0x300;
 const FIRST_TAG_COLOR: u32 = 0x8F0;
 
 
+// Only the Windows Shell requires an HWND. For native Prime menus on other
+// platforms the request has Target::None and the Shell fallback is never
+// called; zero is the existing Request's unused native-parent field.
+fn menu_parent_handle(native:Option<i64>,windows:bool)->Option<i64> {
+    if windows {native} else {Some(0)}
+}
+fn menu_window_handle(window:&Window)->Option<i64> {
+    menu_parent_handle(crate::ipc::window_hwnd(window),cfg!(windows))
+}
+
+fn portable_entries(entries:Vec<Entry>,windows:bool)->Vec<Entry> {
+    if windows {return entries;}
+    entries.into_iter().filter_map(|entry|match entry {
+        Entry::Command{id,..} if matches!(Command::from_id(id),
+            Some(Command::MoreOptions|Command::OpenCommandPrompt|Command::OpenPowerShell|
+                Command::OpenWindowsTerminal|Command::OpenFileExplorer))=>None,
+        Entry::Submenu{label,entries,icon}=>{
+            let entries=portable_entries(entries,false);
+            (!entries.iter().all(|e|matches!(e,Entry::Separator))).then_some(Entry::Submenu{label,entries,icon})
+        }
+        other=>Some(other),
+    }).collect()
+}
+
 impl ExplorerPane {
     /// Opens the right-click menu: for the row `row` (selecting it first if
     /// it is not part of the selection), or for the folder's empty space.
@@ -328,7 +352,7 @@ impl ExplorerPane {
             self.select_single(row);
             cx.notify();
         }
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let paths = if row.is_some() { self.selected_paths() } else { Vec::new() };
@@ -366,7 +390,7 @@ impl ExplorerPane {
             self.show_menu_with(purpose, Vec::new(), own, false, hwnd, window, cx);
             return;
         }
-        if menu_config().classic {
+        if cfg!(windows) && menu_config().classic {
             self.show_classic_menu(purpose, window, cx);
             return;
         }
@@ -395,7 +419,7 @@ impl ExplorerPane {
             None => self.preview_listing_selection.clear(),
         }
         cx.notify();
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let paths = self.preview_picked_paths();
@@ -405,7 +429,7 @@ impl ExplorerPane {
         };
         let target = if paths.is_empty() { Target::Background(folder.clone()) } else { Target::Items(paths) };
         let purpose = MenuPurpose::Preview { target: target.clone(), folder, one_folder, extended };
-        if menu_config().classic {
+        if cfg!(windows) && menu_config().classic {
             self.show_classic_menu(purpose, window, cx);
             return;
         }
@@ -645,6 +669,9 @@ impl ExplorerPane {
         cx: &mut Context<Self>,
     ) {
         let position = window.mouse_position();
+        let windows=windows&&cfg!(windows);
+        let before=portable_entries(before,cfg!(windows));
+        let own=portable_entries(own,cfg!(windows));
         let menu = menu_config();
         let own_labels: Vec<String> = before
             .iter()
@@ -1019,7 +1046,8 @@ impl ExplorerPane {
     // "Show more options": the classic Windows menu, with every entry an
     // extension draws itself, as Windows 11 keeps it.
     fn show_classic_menu(&mut self, purpose: MenuPurpose, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        if !cfg!(windows) {return;}
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let (target, one_folder, extended, in_preview) = match purpose.clone() {
@@ -1068,7 +1096,7 @@ impl ExplorerPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         // After Windows' own entries: put the place in a group of the
@@ -1095,7 +1123,7 @@ impl ExplorerPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let sections = super::places::look().sections;
@@ -1121,7 +1149,7 @@ impl ExplorerPane {
 
     /// A tag's menu in the sidebar: rename, colour, delete.
     pub(crate) fn open_tag_menu(&mut self, tag: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let current = super::tags::Tags::get(tag, cx).map(|tag| tag.color);
@@ -1143,7 +1171,7 @@ impl ExplorerPane {
 
     /// A network place's menu in the sidebar.
     pub(crate) fn open_network_place_menu(&mut self, address: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let own = vec![
@@ -1161,7 +1189,7 @@ impl ExplorerPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let count = super::bookmarks::Bookmarks::group(group, cx).map(|group| group.items.len()).unwrap_or(0);
@@ -1180,7 +1208,7 @@ impl ExplorerPane {
 
     /// A bookmark group's menu, from its heading.
     pub(crate) fn open_bookmark_group_menu(&mut self, group: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let groups = super::bookmarks::Bookmarks::groups(cx);
@@ -1203,7 +1231,7 @@ impl ExplorerPane {
 
     /// A recent folder's menu.
     pub(crate) fn open_recent_menu(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let own = vec![
@@ -1223,7 +1251,7 @@ impl ExplorerPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let own = vec![
@@ -1250,7 +1278,7 @@ impl ExplorerPane {
     /// ticked; picking one shows only that kind.
     pub(crate) fn open_filter_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use super::filter::KindFilter;
-        let Some(hwnd) = crate::ipc::window_hwnd(window) else {
+        let Some(hwnd) = menu_window_handle(window) else {
             return;
         };
         let current = self.kind_filter;
@@ -1745,6 +1773,20 @@ fn is_windows_entry(item: &MenuItem, own_labels: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_menu_does_not_require_a_windows_handle_or_offer_shell_only_commands() {
+        assert_eq!(menu_parent_handle(None,false),Some(0));
+        assert_eq!(menu_parent_handle(None,true),None);
+        assert_eq!(menu_parent_handle(Some(42),true),Some(42));
+        let rows=vec![Entry::command(Command::PasteResumable as u32,"Paste with resume"),
+            Entry::command(Command::MoreOptions as u32,"Classic"),
+            Entry::submenu("Windows programs",vec![Entry::command(Command::OpenPowerShell as u32,"PowerShell")])];
+        assert_eq!(portable_entries(rows.clone(),true).len(),3);
+        let portable=portable_entries(rows,false);
+        assert_eq!(portable.len(),1);
+        assert_eq!(portable[0].label(),Some("Paste with resume"));
+    }
 
     #[test]
     fn command_ids_round_trip_and_stay_below_the_shell_range() {
