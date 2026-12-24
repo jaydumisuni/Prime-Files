@@ -4,6 +4,7 @@ use gpui::*;
 use gpui::prelude::*;
 use prime_files_core::prime_drop::{DropState, Visibility, DropPresentation, DropEvent, DropCommand};
 use prime_files_ui::theme::theme;
+use prime_files_services::nearby_provider::{self, NativeCommandSink, NativeDropConfig};
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
 thread_local! {
@@ -43,22 +44,24 @@ pub(crate) fn finish_local_drag(position: Point<Pixels>, source: &Window, cx: &m
 // registered by a preview; the panel stays truthful and can queue files.
 thread_local! {
     static PRESENTATION: Rc<RefCell<DropPresentation>> = Rc::new(RefCell::new(DropPresentation::default()));
-    static COMMANDS: RefCell<Option<async_channel::Sender<DropCommand>>> = const { RefCell::new(None) };
+    static COMMANDS: RefCell<Option<NativeCommandSink>> = const { RefCell::new(None) };
     static INCOMING: RefCell<Option<WindowHandle<IncomingView>>> = const { RefCell::new(None) };
     static RECEIVING: RefCell<Option<WindowHandle<ReceivingView>>> = const { RefCell::new(None) };
     static RECEIVED_POPUP: RefCell<Option<u64>> = const { RefCell::new(None) };
 }
 fn connected() -> bool { COMMANDS.with(|s| s.borrow().as_ref().is_some_and(|tx|!tx.is_closed())) }
 fn command(value:DropCommand) -> bool {
-    COMMANDS.with(|s| s.borrow().as_ref().is_some_and(|tx|tx.try_send(value).is_ok()))
+    COMMANDS.with(|s| s.borrow().as_ref().is_some_and(|tx|tx.try_send(value)))
 }
 /// Install the actual transport's event/command link. The transport owns all
 /// sharing actions and returns evidence; this view must never invent peers.
-pub fn connect_provider(commands:async_channel::Sender<DropCommand>, events:async_channel::Receiver<DropEvent>, cx:&mut App) {
+pub fn connect_provider(commands:NativeCommandSink, events:async_channel::Receiver<DropEvent>, cx:&mut App) {
     COMMANDS.with(|s|*s.borrow_mut()=Some(commands));
     cx.spawn(async move |cx| {
         while let Ok(event)=events.recv().await {
             let updated=cx.update(|cx| {
+                if matches!(event,DropEvent::VisibilityEnded){SESSION.with(|state|state.borrow_mut().end_visibility());}
+                if matches!(event,DropEvent::ProviderSessionStarted){RECEIVED_POPUP.with(|s|*s.borrow_mut()=None);}
                 PRESENTATION.with(|p|p.borrow_mut().apply(event));
                 refresh_receipt_views(cx);
             });
@@ -70,6 +73,27 @@ pub fn connect_provider(commands:async_channel::Sender<DropCommand>, events:asyn
             refresh_receipt_views(cx);
         });
     }).detach();
+}
+/// Connect the production provider to the native UI. It stays socket-free
+/// until the user switches the droplet on.
+pub fn initialize_native_provider(cx:&mut App){
+    let data=prime_files_core::config::paths::data_dir();
+    let name=std::env::var("COMPUTERNAME").or_else(|_|std::env::var("HOSTNAME")).ok()
+        .filter(|s|!s.is_empty()).or_else(||std::fs::read_to_string("/etc/hostname").ok().map(|s|s.trim().to_string()).filter(|s|!s.is_empty()))
+        .unwrap_or_else(||"This Machine".into());
+    let home=dirs::home_dir().unwrap_or_else(||data.clone());
+    let mut cfg=NativeDropConfig{name,os:std::env::consts::OS.into(),state_dir:data.join("prime-drop"),
+        inbox:dirs::download_dir().unwrap_or_else(||home.join("Downloads")),discovery:true,local_only:false};
+    // Debug-only, deliberately isolated transport proof. Release builds have
+    // no environment-based fallback or substitute discovery path.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("PRIME_FILES_DROP_PROOF_LOCALHOST").is_some(){
+        cfg.local_only=true;cfg.discovery=false;cfg.inbox=data.join("prime-drop-proof-inbox");
+    }
+    match nearby_provider::start(cfg){
+        Ok(link)=>connect_provider(link.commands,link.events,cx),
+        Err(error)=>PRESENTATION.with(|p|p.borrow_mut().apply(DropEvent::ProviderProblem(error.to_string()))),
+    }
 }
 fn receipt_window_options(w:f32,h:f32,cx:&App)->WindowOptions {
     WindowOptions{window_bounds:Some(WindowBounds::centered(size(px(w),px(h)),cx)),titlebar:None,
@@ -98,6 +122,9 @@ fn refresh_receipt_views(cx:&mut App) {
                 RECEIVING.with(|s|*s.borrow_mut()=Some(h));
             }
         }else if let Some(h)=previous {let _=h.update(cx,|_,_,cx|cx.notify());}
+    }else if let Some(h)=RECEIVING.with(|s|*s.borrow()){
+        let _=h.update(cx,|_,w,_|w.remove_window());
+        RECEIVING.with(|s|*s.borrow_mut()=None);
     }
 }
 fn ring(pct:Option<u8>,diameter:f32)->Div {
@@ -134,7 +161,7 @@ impl Render for IncomingView {
         if let Some(o)=offer{
             let id=o.id;
             root=root.child(place(20.,18.,48.,56.).child(img("prime-drop/on.png").size_full()))
-                .child(place(79.,20.,300.,44.).flex().flex_col().child(label("Incoming file",18.,0xEEF6FF).font_weight(FontWeight::BOLD)).child(label(o.from_name,11.,0x9BAFC7)).on_mouse_down(MouseButton::Left,|_,window,_|window.start_window_move()))
+                .child(place(79.,20.,300.,44.).flex().flex_col().child(label("Incoming file",18.,0xEEF6FF).font_weight(FontWeight::BOLD)).child(label(format!("{} · Prime Drop",o.from_name),11.,0x9BAFC7)).on_mouse_down(MouseButton::Left,|_,window,_|window.start_window_move()))
                 .child(card(20.,86.,364.,50.).flex().items_center().px(px(12.)).gap(px(12.)).child(icon("icons/file.svg",0x9FCAEF,22.))
                     .child(div().flex().flex_col().min_w(px(0.)).child(label(names_text(&o.names),12.,0xEEF6FF).text_ellipsis().overflow_hidden().whitespace_nowrap()).child(label(bytes_text(o.total_bytes),10.5,0x9BAFC7))))
                 .child(place(20.,153.,174.,34.).id("drop-decline").rounded(px(10.)).bg(rgba(0xFFFFFF11)).cursor_pointer().flex().items_center().justify_center().child(label("Decline",12.,0xCAD7E8)).on_click(move|_,_,_|{command(DropCommand::Decline(id));}))
@@ -218,7 +245,7 @@ impl PrimeDropWindow {
                     let was_enabled = state.enabled();
                     state.tick(now(), this.choosing || cx.has_active_drag() || LOCAL_DRAG.with(|d| d.borrow().is_some()));
                     if !state.visible() { window.remove_window(); return false; }
-                    if was_enabled != state.enabled() { command(DropCommand::Visibility(None)); cx.notify(); }
+                    if was_enabled != state.enabled() { cx.notify(); }
                     true
                 }).unwrap_or(false);
                 if !keep { break; }
@@ -271,7 +298,7 @@ impl Render for PrimeDropWindow {
         let queued = state.paths().to_vec();
         drop(state);
         let count = queued.len();
-        let (peers, sending) = PRESENTATION.with(|p| { let p=p.borrow(); (p.peers.clone(),p.sending.clone()) });
+        let (peers, sending, problem) = PRESENTATION.with(|p| { let p=p.borrow(); (p.peers.clone(),p.sending.clone(),p.problem.clone()) });
         let sending_active = sending.as_ref().filter(|t|t.finished.is_none());
         let queue_open = self.queue_open && count > 0;
         let queue_h = 39.0 + 29.0 * count.min(3) as f32;
@@ -292,16 +319,17 @@ impl Render for PrimeDropWindow {
         let empty = card(20.,173.,392.,120.)
             .child(place(186.,23.,24.,24.).child(icon("icons/wifi.svg",sub,24.)))
             .child(place(10.,50.,372.,20.).flex().items_center().justify_center().child(label(if enabled {"No devices available"} else {"Prime Drop is off"},11.8,0xA4B6CA).font_weight(FontWeight::SEMIBOLD)))
-            .child(place(10.,68.,372.,20.).flex().items_center().justify_center().child(label(if enabled && !connected() {"Native sharing provider not connected"} else if enabled {"Waiting for nearby devices"} else {"Click the droplet to start sharing"},10.2,0x8597AF)));
+            .child(place(10.,68.,372.,20.).flex().items_center().justify_center().child(label(if let Some(problem)=problem.as_ref(){problem.clone()}else if enabled && !connected() {"Native sharing provider not connected".into()} else if enabled {"Waiting for nearby devices".into()} else {"Click the droplet to start sharing".into()},10.2,0x8597AF).text_ellipsis().overflow_hidden().whitespace_nowrap()));
         let devices = if enabled && !peers.is_empty() {
             place(20.,173.,392.,120.).id("prime-drop-peers").overflow_y_scroll().flex().flex_col().gap(px(8.)).children(peers.iter().enumerate().map(|(i,peer)| {
                 let id=peer.id.clone(); let paths=queued.clone();
-                let active = sending_active.filter(|t|t.peer_id==id);
+                let receipt = sending.as_ref().filter(|t|t.peer_id==id);
+                let active=receipt.is_some_and(|t| t.finished.is_none());
                 div().id(("prime-drop-peer",i)).h(px(56.)).flex_shrink_0().rounded(px(14.)).bg(rgba(0xFFFFFF0E)).border_1().border_color(border()).px(px(10.)).flex().items_center().gap(px(12.)).cursor_pointer()
                     .child(div().size(px(40.)).rounded(px(12.)).bg(rgba(0x87CFFD1A)).flex().items_center().justify_center().child(icon("icons/app-window.svg",0x9ACFFA,22.)))
-                    .child(div().flex_1().flex().flex_col().child(label(peer.name.clone(),12.8,fg).font_weight(FontWeight::SEMIBOLD)).child(label(peer.transport.clone(),10.2,sub)))
-                    .child(if let Some(t)=active{ring(t.percent(),36.)}else{div().size(px(7.)).rounded_full().bg(rgb(0x69CFB3))})
-                    .on_click(move |_,_,_| { if !paths.is_empty(){ command(DropCommand::Send{peer_id:id.clone(),paths:paths.clone()}); } })
+                    .child(div().flex_1().flex().flex_col().child(label(peer.name.clone(),12.8,fg).font_weight(FontWeight::SEMIBOLD)).child(label(if let Some(t)=receipt{format!("{} · {}",peer.transport,match t.finished{None=>"Sending",Some(true)=>"Sent",Some(false)=>"Failed"})}else{peer.transport.clone()},10.2,sub)))
+                    .child(if let Some(t)=receipt{ring(t.percent(),36.)}else{div().size(px(7.)).rounded_full().bg(rgb(0x69CFB3))})
+                    .on_click(move |_,_,_| { if !paths.is_empty()&&!active{ command(DropCommand::Send{peer_id:id.clone(),paths:paths.clone()}); } })
             })).into_any_element()
         }else{empty.into_any_element()};
         let area = place(20.,309.,392.,79.).id("prime-drop-send-area")
@@ -343,7 +371,7 @@ impl Render for PrimeDropWindow {
             }))
             .child(place(20.,18.,48.,56.).id("prime-drop-power").cursor_pointer().flex().items_center().justify_center()
                 .child(img(if enabled {"prime-drop/on.png"} else {"prime-drop/off.png"}).w(px(48.)).h(px(56.)))
-                .on_click(cx.listener(|this,_,_,cx| { let mut s=this.state.borrow_mut(); let on=!s.enabled(); s.set_enabled(on,now()); command(DropCommand::Visibility(if on{Some(s.duration())}else{None})); cx.notify(); })))
+                .on_click(cx.listener(|this,_,_,cx| { let mut s=this.state.borrow_mut(); let on=!s.enabled(); let sent=command(DropCommand::Visibility(if on{Some(s.duration())}else{None})); s.set_enabled(on && sent,now()); cx.notify(); })))
             .child(title)
             .child(place(393.,16.,26.,26.).id("prime-drop-close").rounded_full().bg(rgba(0xFFFFFF0B)).cursor_pointer().flex().items_center().justify_center()
                 .child(icon("icons/close.svg",0xB3C3D6,12.)).on_click(cx.listener(|this,_,window,_|this.hide(window))))

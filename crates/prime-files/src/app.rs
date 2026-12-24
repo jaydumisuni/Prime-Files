@@ -101,6 +101,8 @@ impl PrimeFilesApp {
                 return;
             }
 
+            prime_files_pages::prime_drop::initialize_native_provider(app);
+
             // Open the host KV store (`state.redb`) for tab/session restore
             // (docs/persistence.md §3). Failure is non-fatal: the app starts
             // without session persistence rather than crashing.

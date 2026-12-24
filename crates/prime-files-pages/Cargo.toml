@@ -16,7 +16,7 @@ path = "src/prime_files_pages.rs"
 [dependencies]
 prime-files-core     = { path = "../prime-files-core" }
 prime-files-models   = { path = "../prime-files-models" }
-prime-files-services = { path = "../prime-files-services", features = ["gui"] }
+prime-files-services = { path = "../prime-files-services", features = ["gui", "nearby"] }
 prime-files-store    = { path = "../prime-files-store" }
 prime-files-prime = { path = "../prime-files-prime" }
 prime-files-ui       = { path = "../prime-files-ui" }
