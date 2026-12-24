@@ -1977,7 +1977,7 @@ impl ExplorerPane {
     fn prompt_archive_password(
         &mut self,path:String,named:bool,retry:bool,window:&mut Window,cx:&mut Context<Self>,
     ) {
-        use gpui::ParentElement as _;
+        use gpui::{ParentElement as _, Styled as _};
         use gpui_component::{Sizable as _,WindowExt as _};
         use gpui_component::input::{Input,InputState};
         use gpui_component::dialog::DialogButtonProps;
@@ -1996,8 +1996,14 @@ impl ExplorerPane {
             dialog.confirm()
                 .title(t!("Senha do arquivo necessária"))
                 .button_props(DialogButtonProps::default().ok_text(t!("Extrair")))
-                .child(if retry {t!("Senha incorreta ou arquivo criptografado danificado. Tente novamente.")}else{t!("Digite a senha para extrair o arquivo.")})
-                .child(Input::new(&input).small())
+                .child(
+                    // Keep the field in a definite, full-width column. A wrapped
+                    // retry message must not leave the percentage-sized editor
+                    // with only its intrinsic padding width.
+                    gpui::div().w_full().flex().flex_col().gap_2()
+                        .child(if retry {t!("Senha incorreta ou arquivo criptografado danificado. Tente novamente.")}else{t!("Digite a senha para extrair o arquivo.")})
+                        .child(Input::new(&input).small().w_full().min_w(gpui::px(240.0)).flex_shrink_0())
+                )
                 .on_ok(move |_,window,cx| {
                     let value=read_input.read(cx).value();
                     // A fresh dialog per attempt; no persistent input, no
