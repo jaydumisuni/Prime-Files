@@ -873,7 +873,7 @@ fn compact_chrome(
         .name_filter_input
         .as_ref()
         .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
-    let filtering = filter_focused || page.quick_recursive || page.everything_on() || !page.name_filter.is_empty();
+    let filtering = filter_focused || page.deep_search.is_some() || page.everything_on() || !page.name_filter.is_empty();
 
     let mut frame = false;
     if let Some(top) = &page.top_reveal {

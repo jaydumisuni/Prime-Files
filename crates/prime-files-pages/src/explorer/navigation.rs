@@ -490,6 +490,7 @@ impl ExplorerPane {
         self.search_results = None;
         self.search_query.clear();
         self.clear_name_filter();
+        self.set_everything(false, cx);
         self.tree.reset();
         self.push_history(path.clone());
         self.cwd = path;
@@ -505,6 +506,7 @@ impl ExplorerPane {
                 self.cancel_rename(window, cx);
                 self.close_search(window, cx);
                 self.clear_name_filter();
+                self.set_everything(false, cx);
                 self.reload(cx);
                 cx.emit(PaneEvent::Navigated(self.cwd.clone()));
                 cx.notify();
@@ -529,6 +531,7 @@ impl ExplorerPane {
                 self.cancel_rename(window, cx);
                 self.close_search(window, cx);
                 self.clear_name_filter();
+                self.set_everything(false, cx);
                 self.reload(cx);
                 cx.emit(PaneEvent::Navigated(self.cwd.clone()));
                 cx.notify();

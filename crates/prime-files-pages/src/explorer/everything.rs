@@ -2241,7 +2241,6 @@ impl ExplorerPane {
             return;
         }
         if on {
-            self.quick_recursive = false;
             self.name_filter.clear();
             self.end_subfolder_search();
             ensure(cx);
@@ -2338,23 +2337,31 @@ impl ExplorerPane {
         }
         // The hits on screen stay until the new ones come: typing never
         // blanks the list (Kensaku's rule), and most keystrokes narrow it.
+        let run = super::quick_search::SearchRun::new(self.cwd.clone());
+        let active_run = run.clone();
+        let run_receiver = receiver.clone();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let mut first = true;
             while let Ok(batch) = receiver.recv().await {
-                if this.update(cx, |pane, cx| {
+                if !matches!(this.update(cx, |pane, cx| {
+                    if !pane.deep_search.as_ref().is_some_and(|search| search.same_run(&active_run, &pane.cwd)) {
+                        return false;
+                    }
                     if std::mem::take(&mut first) {
                         pane.begin_search_hits();
                     }
                     pane.add_search_hits(batch);
                     cx.notify();
-                })
-                .is_err()
-                {
+                    true
+                }), Ok(true)) {
                     return;
                 }
             }
             let took = took.load(Ordering::Relaxed);
             this.update(cx, |pane, cx| {
+                if !pane.deep_search.as_ref().is_some_and(|search| search.same_run(&active_run, &pane.cwd)) {
+                    return;
+                }
                 if first && took > 0 {
                     pane.begin_search_hits();
                 }
@@ -2388,7 +2395,7 @@ impl ExplorerPane {
             })
             .log_err();
         });
-        self.deep_search = Some(DeepSearch::new(query, task));
+        self.deep_search = Some(DeepSearch::new(query, run, run_receiver, task));
         cx.notify();
     }
 

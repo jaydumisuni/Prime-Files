@@ -4,6 +4,7 @@
 //! while the walk is still going. No index: it reads the disk, so it finds
 //! what is there now, wherever "here" is.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Task, WeakEntity};
@@ -29,14 +30,45 @@ pub struct DeepSearch {
     /// After the count: what the whole-computer search understood and how
     /// old its index is. Empty for other searches.
     pub detail: String,
-    // Dropping it drops the receiver, which stops the walk at its next send.
+    run: SearchRun,
+    receiver: async_channel::Receiver<Vec<FileEntryDto>>,
+    // Dropping the run stops the worker at its next cancellation check.
     _task: Task<()>,
 }
 
 impl DeepSearch {
     /// A search for `query` whose hits `task` is delivering.
-    pub(crate) fn new(query: String, task: Task<()>) -> Self {
-        Self { query, found: 0, running: true, detail: String::new(), _task: task }
+    pub(crate) fn new(query: String, run: SearchRun, receiver: async_channel::Receiver<Vec<FileEntryDto>>, task: Task<()>) -> Self {
+        Self { query, found: 0, running: true, detail: String::new(), run, receiver, _task: task }
+    }
+
+    pub(crate) fn same_run(&self, run: &SearchRun, root: &str) -> bool {
+        self.run.same_run(run, root)
+    }
+}
+
+impl Drop for DeepSearch {
+    fn drop(&mut self) {
+        self.receiver.close();
+    }
+}
+
+/// Each worker owns a distinct token, even for the same query on the same
+/// folder. A queued batch or completion from a retired run can never update
+/// the replacement run.
+#[derive(Clone)]
+pub(crate) struct SearchRun {
+    identity: Arc<()>,
+    root: String,
+}
+
+impl SearchRun {
+    pub(crate) fn new(root: String) -> Self {
+        Self { identity: Arc::new(()), root }
+    }
+
+    fn same_run(&self, run: &Self, root: &str) -> bool {
+        Arc::ptr_eq(&self.identity, &run.identity) && self.root == root
     }
 }
 
@@ -73,22 +105,33 @@ impl ExplorerPane {
     /// Starts (or restarts) the subfolder search for `query` from the folder
     /// on screen. An empty query ends it and brings the folder back.
     pub(crate) fn search_subfolders(&mut self, query: String, cx: &mut Context<Self>) {
-        if self.deep_search.as_ref().is_some_and(|search| search.query == query) {
+        if self.deep_search.as_ref().is_some_and(|search| search.query == query && search.run.root == self.cwd) {
             return;
         }
         if query.trim().is_empty() {
-            self.end_subfolder_search();
-            cx.notify();
+            if self.deep_search.is_some() {
+                self.end_subfolder_search();
+                cx.notify();
+            }
             return;
         }
+        // Cancel before starting its replacement. Do not rebuild the normal
+        // folder listing between keystrokes: new results replace it below.
+        self.deep_search = None;
         let (sender, receiver) = async_channel::unbounded::<Vec<FileEntryDto>>();
         let root = self.cwd.clone();
+        let run = SearchRun::new(root.clone());
+        let active_run = run.clone();
         let pattern = query.clone();
         let spawned = std::thread::Builder::new()
             .name("prime-files-subfolder-search".into())
-            .spawn(move || walk(&root, &pattern, &sender));
+            .spawn(move || { walk(&root, &pattern, &sender); });
         if let Err(error) = spawned {
             tracing::error!("could not start the subfolder search: {error}");
+            self.search_results = None;
+            self.hit_folders.clear();
+            self.apply_filter();
+            cx.notify();
             return;
         }
         self.clear_selection();
@@ -96,31 +139,33 @@ impl ExplorerPane {
         self.filtered_entries.clear();
         self.search_results = Some(Vec::new());
         self.update_item_sizes();
+        let run_receiver = receiver.clone();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             while let Ok(batch) = receiver.recv().await {
                 let applied = this.update(cx, |pane, cx| {
+                    if !pane.deep_search.as_ref().is_some_and(|search| search.same_run(&active_run, &pane.cwd)) {
+                        return false;
+                    }
                     pane.add_search_hits(batch);
                     cx.notify();
+                    true
                 });
-                if applied.is_err() {
+                if !matches!(applied, Ok(true)) {
                     return;
                 }
             }
             this.update(cx, |pane, cx| {
+                if !pane.deep_search.as_ref().is_some_and(|search| search.same_run(&active_run, &pane.cwd)) {
+                    return;
+                }
                 if let Some(search) = pane.deep_search.as_mut() {
                     search.running = false;
+                    cx.notify();
                 }
-                cx.notify();
             })
             .log_err();
         });
-        self.deep_search = Some(DeepSearch {
-            query,
-            found: 0,
-            running: true,
-            detail: String::new(),
-            _task: task,
-        });
+        self.deep_search = Some(DeepSearch::new(query, run, run_receiver, task));
         cx.notify();
     }
 
@@ -180,7 +225,7 @@ impl ExplorerPane {
 
 // Walks `root` depth-first, sending every entry whose name matches `pattern`
 // (as the filter reads it: part of the name, or a wildcard).
-fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryDto>>) {
+fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryDto>>) -> bool {
     let root_path = std::path::Path::new(root);
     let matcher = super::filter::NameMatcher::new(pattern);
     let mut pending = vec![root_path.to_path_buf()];
@@ -188,10 +233,16 @@ fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryD
     let mut sent = 0usize;
     let mut last_flush = Instant::now();
     while let Some(folder) = pending.pop() {
+        if sender.is_closed() {
+            return false;
+        }
         let Ok(read) = std::fs::read_dir(&folder) else {
             continue;
         };
         for entry in read.filter_map(Result::ok) {
+            if sender.is_closed() {
+                return false;
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -221,11 +272,11 @@ fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryD
             if batch.len() >= BATCH || last_flush.elapsed() >= FLUSH_EVERY {
                 sent += batch.len();
                 if sender.send_blocking(std::mem::take(&mut batch)).is_err() {
-                    return;
+                    return false;
                 }
                 last_flush = Instant::now();
                 if sent >= MAX_RESULTS {
-                    return;
+                    return true;
                 }
             }
         }
@@ -233,14 +284,15 @@ fn walk(root: &str, pattern: &str, sender: &async_channel::Sender<Vec<FileEntryD
         if !batch.is_empty() && last_flush.elapsed() >= FLUSH_EVERY {
             sent += batch.len();
             if sender.send_blocking(std::mem::take(&mut batch)).is_err() {
-                return;
+                return false;
             }
             last_flush = Instant::now();
         }
     }
-    if !batch.is_empty() {
-        sender.send_blocking(batch).log_err();
+    if !batch.is_empty() && sender.send_blocking(batch).is_err() {
+        return false;
     }
+    !sender.is_closed()
 }
 
 // A search by name has no lines inside its hits, so it is answered without
@@ -273,6 +325,24 @@ mod tests {
         assert!(!content_matches_in(None, false, "C:\\a.txt"));
         // During a search by name the list is not walked at all.
         assert!(!content_matches_in(Some(&results), true, "C:\\a.txt"));
+    }
+
+    #[test]
+    fn stale_batch_or_completion_cannot_match_replacement_run_or_root() {
+        let old = SearchRun::new("one".into());
+        let current = SearchRun::new("one".into());
+        assert!(!current.same_run(&old, "one"));
+        assert!(current.same_run(&current.clone(), "one"));
+        assert!(!current.same_run(&current.clone(), "two"));
+    }
+
+    #[test]
+    fn closed_receiver_cancels_even_a_zero_hit_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        let (sender, receiver) = async_channel::unbounded();
+        drop(receiver);
+        assert!(!walk(&dir.path().to_string_lossy(), "not-a-match", &sender));
     }
 
     #[test]

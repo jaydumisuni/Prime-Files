@@ -802,7 +802,7 @@ impl ExplorerPane {
             reveal_scroll: None,
             folder_watch: None,
             zoom_dragging: false,
-            quick_recursive: false,
+            quick_recursive: true,
             deep_search: None,
             everything: None,
             hit_folders: Default::default(),
@@ -908,6 +908,8 @@ impl ExplorerPane {
             self.kind_filter = Default::default();
             self.name_filter.clear();
             self.name_filter_input = None;
+            self.set_everything(false, cx);
+            self.end_subfolder_search();
         }
         self.apply_filter();
         cx.notify();
@@ -929,6 +931,7 @@ impl ExplorerPane {
     /// Drops the name pattern on leaving a folder: it was typed for that
     /// folder's names. The kind filter is a way of browsing and carries over.
     pub(crate) fn clear_name_filter(&mut self) {
+        self.end_subfolder_search();
         self.name_filter.clear();
         self.name_filter_input = None;
     }

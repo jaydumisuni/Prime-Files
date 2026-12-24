@@ -45,7 +45,7 @@ pub fn render(
         page.apply_filter();
     }
 
-    let recursive = page.quick_recursive;
+    let recursive = page.quick_recursive && !everything;
     // A file operation's report, a search's progress, or nothing.
     let everything_status = page.everything_status(cx);
     let (status, status_color) = match (page.status_for_footer(), &page.deep_search) {
@@ -202,7 +202,7 @@ pub fn render(
                             }
                         })
                         .on_click(cx.listener(|page, _, window, cx| {
-                            page.set_quick_recursive(!page.quick_recursive, window, cx);
+                            page.set_quick_recursive(page.everything_on() || !page.quick_recursive, window, cx);
                         }))
                         .child(Icon::new(IconName::FolderOpen).size_3()),
                 ),
