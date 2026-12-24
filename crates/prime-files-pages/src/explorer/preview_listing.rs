@@ -548,10 +548,10 @@ fn extract_into(stage: &DragStage, archive: &Path, member: &str, is_dir: bool) -
     extract_with_tool(stage, archive, member, is_dir)
 }
 
-// Deflate's method number. The zip crate is built without codecs, and then
-// names it only by number; the data is inflated here with flate2.
-#[allow(deprecated)]
-const ZIP_DEFLATE: zip::CompressionMethod = zip::CompressionMethod::Unsupported(8);
+// Native ZIP creation enables the Deflate codec, so the reader now reports
+// method 8 as Deflated rather than Unsupported(8). Keep the raw flate2/CRC
+// extraction path for unencrypted members.
+const ZIP_DEFLATE: zip::CompressionMethod = zip::CompressionMethod::Deflated;
 
 #[allow(clippy::disallowed_methods)]
 fn extract_zip(archive: &Path, member: &str, is_dir: bool, target: &Path) -> Result<(), String> {
@@ -1200,6 +1200,24 @@ mod tests {
         let out = extract_for_drag(&archive, "docs/a b.txt", false).unwrap();
         assert_eq!(out.file_name().unwrap(), "a b.txt");
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "alfa");
+    }
+
+    #[test]
+    fn a_native_deflated_zip_is_inflated_with_crc() {
+        let dir=tempfile::tempdir().unwrap();
+        let archive=dir.path().join("native.zip");
+        let file=std::fs::File::create(&archive).unwrap();
+        let mut writer=zip::ZipWriter::new(file);
+        let options=zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let body=b"native deflate roundtrip fixture".repeat(500);
+        writer.start_file("folder/member.txt",options).unwrap();
+        writer.write_all(&body).unwrap();
+        writer.finish().unwrap();
+        // Exercise the actual raw native decoder; no external tool fallback
+        // can mask a method mismatch or failing CRC in this regression.
+        let output=dir.path().join("member.txt");
+        extract_zip(&archive,"folder/member.txt",false,&output).unwrap();
+        assert_eq!(std::fs::read(output).unwrap(),body);
     }
 
     // The zips people have are deflated, which the stored sample above is
