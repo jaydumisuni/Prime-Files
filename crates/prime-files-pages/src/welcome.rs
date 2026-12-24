@@ -647,15 +647,6 @@ impl WelcomePage {
             .when(reveal && starts == Some(false), |this| {
                 this.child(note(t!("\"Mostrar na pasta\" só chega aqui enquanto o Prime Files está aberto. Para valer sempre, ligue \"Iniciar com o Windows\".")))
             })
-            .child(self.config_card(
-                "welcome-updates",
-                "icons/refresh-cw.svg",
-                t!("Atualizar automaticamente"),
-                t!("Procura uma versão nova ao abrir, baixa em segundo plano e instala quando você fecha o Prime Files."),
-                self.config.updates.automatic,
-                ("updates", "automatic"),
-                cx,
-            ))
     }
 
     fn step_search(&self, cx: &mut Context<Self>) -> Div {
@@ -898,7 +889,7 @@ impl WelcomePage {
                     (t!("\"Mostrar na pasta\" abre aqui"), on(config.explorer.reveal_from_other_apps)),
                     (t!("Pastas abertas de outros programas"), Value::Text(opens.to_string())),
                     (t!("Iniciar com o Windows"), Value::Switch(self.starts_with_windows)),
-                    (t!("Atualizar automaticamente"), on(config.updates.automatic)),
+                    ("Updates", Value::Text("Manual".to_string())),
                 ]
             }
             Step::Search => {

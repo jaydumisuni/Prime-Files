@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Prime Files
+Comment=Prime file manager with Prime Drop
+Exec=prime-files %F
+Icon=prime-files
+Terminal=false
+Categories=System;FileTools;FileManager;
+StartupNotify=true

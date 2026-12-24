@@ -1,4 +1,5 @@
-//! Automatic updates from this project's GitHub releases.
+//! Owner-controlled update transport, disabled until a verified release channel is qualified.
+//! This preview only supports manual downloads from the Prime Files repository.
 //!
 //! Only an installed copy updates itself: one with the Inno Setup uninstaller
 //! (`unins000.exe`) beside it. A build run from `target\` never does, or it
@@ -26,7 +27,9 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 
 /// Where releases are published.
-pub const REPOSITORY: &str = "CakeDev4k/prime-files";
+pub const REPOSITORY: &str = "jaydumisuni/Prime-Files";
+/// Manual updates only until the owner-controlled signed installer channel is qualified.
+pub const VERIFIED_UPDATE_CHANNEL_AVAILABLE: bool = false;
 const INSTALLER_PREFIX: &str = "PrimeFiles-Setup-";
 const SUMS_NAME: &str = "SHA256SUMS.txt";
 
@@ -60,6 +63,7 @@ static PENDING: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Whether this copy was installed (so it may update itself).
 pub fn is_installed() -> bool {
+    if !VERIFIED_UPDATE_CHANNEL_AVAILABLE { return false; }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("unins000.exe").is_file()))
@@ -166,6 +170,9 @@ fn file_hash(path: &Path) -> io::Result<String> {
 /// Looks for a newer release and downloads it. `Ok(None)` when this is the
 /// newest. Blocking: run it off the UI thread.
 fn check_and_download(on_progress: &dyn Fn(Status)) -> Result<Option<(Version, PathBuf)>, String> {
+    if !VERIFIED_UPDATE_CHANNEL_AVAILABLE {
+        return Err("Automatic updates are not available in this preview.".into());
+    }
     let latest = fetch(&format!("https://api.github.com/repos/{REPOSITORY}/releases/latest"))?;
     let Some(release) = parse_release(&latest) else {
         return Err(t!("a última release não tem o instalador ou o SHA256SUMS.txt").into());
@@ -201,6 +208,9 @@ fn check_and_download(on_progress: &dyn Fn(Status)) -> Result<Option<(Version, P
 /// Starts the installer silently, detached from this process. With
 /// `relaunch`, it opens the app again when done.
 pub fn run_installer(installer: &Path, relaunch: bool) -> io::Result<()> {
+    if !VERIFIED_UPDATE_CHANNEL_AVAILABLE {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Manual updates only in this preview"));
+    }
     let mut command = Command::new(installer);
     command.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/CLOSEAPPLICATIONS"]);
     if relaunch {
@@ -219,6 +229,7 @@ pub fn run_installer(installer: &Path, relaunch: bool) -> io::Result<()> {
 /// Runs the update downloaded during this session, if automatic updates
 /// left one waiting. Called by `main` after the window has closed.
 pub fn install_pending_on_exit() {
+    if !VERIFIED_UPDATE_CHANNEL_AVAILABLE { return; }
     let pending = PENDING.lock().map(|mut pending| pending.take()).unwrap_or(None);
     if let Some(installer) = pending {
         tracing::info!("installing the update {} on exit", installer.display());
@@ -253,7 +264,7 @@ pub fn updater(cx: &mut App) -> Entity<Updater> {
         return global.0.clone();
     }
     let status = if is_installed() { Status::Idle } else { Status::NotInstalled };
-    let entity = cx.new(|_| Updater { status, automatic: true });
+    let entity = cx.new(|_| Updater { status, automatic: VERIFIED_UPDATE_CHANNEL_AVAILABLE });
     cx.set_global(GlobalUpdater(entity.clone()));
     entity
 }
@@ -262,7 +273,11 @@ impl Updater {
     /// Follows `[updates] automatic`: an update already downloaded installs
     /// on close only while it is on.
     pub fn set_automatic(&mut self, automatic: bool, cx: &mut Context<Self>) {
-        self.automatic = automatic;
+        self.automatic = automatic && VERIFIED_UPDATE_CHANNEL_AVAILABLE;
+        if !VERIFIED_UPDATE_CHANNEL_AVAILABLE {
+            set_pending(None);
+            return;
+        }
         match &self.status {
             Status::Ready { installer, .. } if automatic => set_pending(Some(installer.clone())),
             _ => set_pending(None),
@@ -273,6 +288,7 @@ impl Updater {
     /// Looks for an update in the background. Does nothing on a copy that is
     /// not installed, or while a look is already under way.
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        if !VERIFIED_UPDATE_CHANNEL_AVAILABLE { return; }
         if matches!(self.status, Status::NotInstalled | Status::Checking | Status::Downloading(_)) {
             return;
         }
@@ -324,6 +340,7 @@ impl Updater {
     /// Installs the downloaded update now and closes the app; the installer
     /// opens it again.
     pub fn install_now(&mut self, cx: &mut Context<Self>) {
+        if !VERIFIED_UPDATE_CHANNEL_AVAILABLE { return; }
         let Status::Ready { installer, .. } = &self.status else {
             return;
         };
@@ -341,6 +358,14 @@ impl Updater {
 #[cfg(test)]
 mod tests {
     use super::{listed_hash, parse_release};
+
+    #[test]
+    fn preview_never_runs_unqualified_update_channel() {
+        assert!(!super::is_installed());
+        assert!(super::check_and_download(&|_| panic!("must not download")).is_err());
+        let error = super::run_installer(std::path::Path::new("nonexistent-test-installer"), false).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
 
     const LATEST: &str = r#"{
         "tag_name": "v0.2.0",

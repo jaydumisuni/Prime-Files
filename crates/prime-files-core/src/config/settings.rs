@@ -20,7 +20,7 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 /// URL advertised in the `#:schema` header of `config.toml` so TOML-aware
 /// editors can offer completion and validation.
 pub const SCHEMA_URL: &str =
-    "https://raw.githubusercontent.com/CakeDev4k/prime-files/main/docs/config.schema.json";
+    "https://raw.githubusercontent.com/jaydumisuni/Prime-Files/prime/docs/config.schema.json";
 
 /// The fully merged, validated configuration.
 ///

@@ -242,6 +242,7 @@ impl RootView {
     // Looks for an update a few seconds after the window is up (so it never
     // competes with the first listing), and says so when one is ready.
     fn start_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::updater::VERIFIED_UPDATE_CHANNEL_AVAILABLE { return; }
         let updater = crate::updater::updater(cx);
         let mut announced = false;
         cx.observe_in(&updater, window, move |_root, updater, window, cx| {

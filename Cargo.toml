@@ -38,8 +38,8 @@ edition      = "2024"
 # at most 1.89 (redb).
 rust-version = "1.95"
 license      = "MIT"
-repository   = "https://github.com/CakeDev4k/prime-files"
-homepage     = "https://github.com/CakeDev4k/prime-files"
+repository   = "https://github.com/jaydumisuni/Prime-Files"
+homepage     = "https://github.com/jaydumisuni/Prime-Files"
 # The second entry is the project this one was forked from (see LICENSE).
 authors      = ["Prime Files contributors", "nohrs contributors"]
 

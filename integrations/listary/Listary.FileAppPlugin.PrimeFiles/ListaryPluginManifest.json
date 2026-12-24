@@ -7,7 +7,7 @@
   "DisplayName": "Prime Files",
   "Authors": [ "Prime Files" ],
   "Description": "Listary file application plugin for Prime Files: Quick Switch to and from the folder open in Prime Files, and opening folders in it.",
-  "Homepage": "https://github.com/CakeDev4k/prime-files",
+  "Homepage": "https://github.com/jaydumisuni/Prime-Files",
   "Icon": "Icon.png",
 
   "Api": "NetFramework",

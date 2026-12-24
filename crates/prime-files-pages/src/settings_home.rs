@@ -66,7 +66,7 @@ impl SettingsPage {
         use crate::updater::Status;
         let status = self.updater_status(cx);
         let (pill, tone) = match &status {
-            Status::NotInstalled => (Some(t!("Cópia portátil").to_string()), theme::fg_secondary()),
+            Status::NotInstalled => (Some("Manual updates".to_string()), theme::fg_secondary()),
             Status::Idle => (None, theme::fg_secondary()),
             Status::Checking => (Some(t!("Procurando…").to_string()), theme::fg_secondary()),
             // Green on either theme: the palette has no colour for "fine".

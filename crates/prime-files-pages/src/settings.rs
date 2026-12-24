@@ -2716,12 +2716,6 @@ impl SettingsPage {
                         div().text_sm().text_color(rgb(theme::fg())).child(env!("CARGO_PKG_VERSION")),
                     ),
                     self.updates_row(cx),
-                    Row::hint(
-                        t!("Atualizar automaticamente"),
-                        t!("Procura uma versão nova ao abrir, baixa em segundo plano e instala quando você fecha o Prime Files."),
-                        self.switch("updates-automatic", self.config.updates.automatic, ("updates", "automatic"), cx),
-                    )
-                    .reset(("updates", "automatic"), self.config.updates.automatic, "true"),
                 ],
             ),
             Group::titled(
@@ -2779,7 +2773,7 @@ impl SettingsPage {
         use crate::updater::Status;
         let status = self.updater.read(cx).status.clone();
         let (text, error) = match &status {
-            Status::NotInstalled => (t!("Esta cópia não foi instalada pelo instalador, então não se atualiza sozinha.").to_string(), false),
+            Status::NotInstalled => ("Manual updates only in this preview.".to_string(), false),
             Status::Idle => (t!("Ainda não procurou.").to_string(), false),
             Status::Checking => (t!("Procurando…").to_string(), false),
             Status::UpToDate => (t!("Você está na versão mais nova.").to_string(), false),
@@ -2792,7 +2786,7 @@ impl SettingsPage {
         let ready = matches!(status, Status::Ready { .. });
         Row::hint(
             t!("Procurar versão nova"),
-            t!("Vêm das releases do Prime Files no GitHub; cada instalador é conferido pelo SHA256SUMS.txt antes de rodar."),
+            "Download updates manually from github.com/jaydumisuni/Prime-Files/releases.",
             div()
                 .flex()
                 .flex_col()
