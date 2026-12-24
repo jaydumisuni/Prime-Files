@@ -818,14 +818,40 @@ fn publish_member_path(name:&str)->Result<PathBuf,String> {
     Ok(path)
 }
 
+/// TAR's own reader understands its directory and member types directly.
+fn is_tar_family(path:&Path)->bool {
+    let name=path.file_name().and_then(|name|name.to_str()).unwrap_or("").to_ascii_lowercase();
+    [".tar",".tgz",".tar.gz",".tar.xz",".tar.bz2",".tar.zst"].iter().any(|suffix|name.ends_with(suffix))
+}
+
+fn parse_safe_seven_zip_listing(text:&str)->Result<Vec<(String,bool,u64)>,String> {
+    let (_,members)=text.split_once("\n----------").ok_or("Unknown 7-Zip directory format")?;
+    for line in members.lines() {
+        let Some((key,value))=line.trim_end_matches('\r').split_once(" = ") else {continue;};
+        // 7-Zip may emit empty link fields for regular TAR/7z members.
+        // Reject actual link targets, not the mere presence of the field.
+        if matches!(key,"Symbolic Link"|"Hard Link") && !value.trim().is_empty() {
+            return Err("Archive contains a link or special file".into());
+        }
+        if matches!(key,"Attributes"|"Mode") && value.split_whitespace().any(|mode| {
+            let bytes=mode.as_bytes();
+            bytes.len()>=10 && matches!(bytes[0],b'l'|b'b'|b'c'|b'p'|b's')
+                && bytes[1..10].iter().all(|b| matches!(b,b'r'|b'w'|b'x'|b'-'|b's'|b'S'|b't'|b'T'))
+        }) {
+            return Err("Archive contains a link or special file".into());
+        }
+    }
+    Ok(parse_seven_zip(text))
+}
+
 /// Per-member streaming gives the external decoder no destination path. It
 /// cannot create links or write through a member-controlled symlink. Listing
 /// failures, unknown entry types and missing codecs are surfaced as errors.
 #[allow(clippy::disallowed_methods)]
 fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String> {
     enum Tool { Seven(PathBuf), Tar(PathBuf), Rar(PathBuf) }
-    let seven=seven_zip();
-    let tool=if let Some(seven)=seven { Tool::Seven(seven) } else {
+    let tool=if is_tar_family(archive) { Tool::Tar(native_tar()) }
+        else if let Some(seven)=seven_zip() { Tool::Seven(seven) } else {
         let fallback=Tool::Tar(native_tar());
         #[cfg(not(windows))]
         let fallback=if archive.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("rar")) {
@@ -845,13 +871,7 @@ fn extract_external_regular_files(archive:&Path,target:&Path)->Result<(),String>
         Tool::Tar(_)=>ansi_to_string(&listing.stdout),
     };
     let entries=match &tool {
-        Tool::Seven(_)=>{
-            if text.lines().any(|line| line.starts_with("Symbolic Link =") || line.starts_with("Hard Link =")
-                || line.starts_with("Attributes =") && line.split_whitespace().any(|value|value.starts_with('l') && value.len()>=10)) {
-                return Err("Archive contains a link or special file".into());
-            }
-            parse_seven_zip(&text)
-        }
+        Tool::Seven(_)=>parse_safe_seven_zip_listing(&text)?,
         Tool::Tar(_)=>parse_safe_tar_listing(&text)?,
         Tool::Rar(_)=>parse_rar_listing(&text)?,
     };
@@ -1213,6 +1233,25 @@ mod tests {
         assert!(parse_rar_listing("Name: link\nType: Unix symlink\n").is_err());
     }
 
+    #[test]
+    fn archive_menu_seven_zip_empty_link_fields_are_regular_members() {
+        let regular="7-Zip\n----------\nPath = a b.txt\nSize = 9\nFolder = -\nMode = -rw-r--r--\nSymbolic Link = \nHard Link = \n";
+        assert_eq!(parse_safe_seven_zip_listing(regular).unwrap(),vec![("a b.txt".into(),false,9)]);
+        for unsafe_listing in [
+            regular.replace("Symbolic Link = ","Symbolic Link = ../outside"),
+            regular.replace("Hard Link = ","Hard Link = target"),
+            regular.replace("-rw-r--r--","lrwxrwxrwx"),
+            regular.replace("-rw-r--r--","prw-r--r--"),
+            regular.replace("Mode = -rw-r--r--","Attributes = A crw-r--r--"),
+        ] {
+            assert!(parse_safe_seven_zip_listing(&unsafe_listing).is_err(),"{unsafe_listing}");
+        }
+        assert!(is_tar_family(Path::new("archive.tar")));
+        assert!(is_tar_family(Path::new("archive.TAR.GZ")));
+        assert!(!is_tar_family(Path::new("file.gz")));
+        assert!(!is_tar_family(Path::new("file.7z")));
+    }
+
     #[cfg(target_os="linux")]
     #[test]
     fn archive_menu_extracts_real_tar_without_following_links() {
@@ -1224,6 +1263,14 @@ mod tests {
         assert!(std::process::Command::new("tar").arg("-cf").arg(&archive).arg("-C").arg(&source).arg("a b.txt").status().unwrap().success());
         extract_archive_to_folder(&archive,true).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("sample/a b.txt")).unwrap(),"hello tar");
+        let outside=dir.path().join("outside.txt");
+        std::fs::write(&outside,"unchanged").unwrap();
+        std::os::unix::fs::symlink(&outside,source.join("link")).unwrap();
+        let unsafe_archive=dir.path().join("unsafe.tar");
+        assert!(std::process::Command::new("tar").arg("-cf").arg(&unsafe_archive).arg("-C").arg(&source).args(["a b.txt","link"]).status().unwrap().success());
+        assert!(extract_archive_to_folder(&unsafe_archive,true).is_err());
+        assert!(!dir.path().join("unsafe").exists());
+        assert_eq!(std::fs::read_to_string(outside).unwrap(),"unchanged");
     }
 
     #[cfg(any(windows,target_os="linux"))]
