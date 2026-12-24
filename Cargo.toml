@@ -12,6 +12,7 @@ members = [
   "crates/prime-files-launcher",
   "crates/prime-files-indexer",
   "crates/prime-files-prime",
+  "crates/rf-nearby",
 ]
 exclude = ["web", "third_party/gpui"]
 

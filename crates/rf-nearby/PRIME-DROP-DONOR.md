@@ -1,0 +1,1 @@
+MIT donor d0ba686048037265c8cc4f49387e753f9579e973, crates/rf-nearby (RustyFiles by Özer Güzel). Original source and license retained; adapted manifest to current workspace. Original exact donor lock loopback 8/8 passed on KRATOS 2026-12-24. No Apple AirDrop or Android Quick Share compatibility implied.
