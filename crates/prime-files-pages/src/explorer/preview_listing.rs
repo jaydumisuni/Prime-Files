@@ -964,6 +964,24 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_preview_uses_native_hidden_semantics() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".workspace")).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).attributes(0x2)
+                .open(dir.path().join("hidden.txt")).unwrap();
+        }
+        #[cfg(not(windows))]
+        std::fs::write(dir.path().join(".hidden"), b"").unwrap();
+        let listing = read_folder(dir.path(), false).unwrap();
+        assert_eq!(listing.items.iter().any(|item| item.name == ".workspace"), cfg!(windows));
+        assert_eq!(listing.items.len(), if cfg!(windows) { 1 } else { 0 });
+        assert_eq!(read_folder(dir.path(), true).unwrap().items.len(), 2);
+    }
+
+    #[test]
     fn a_folder_lists_subfolders_first() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();

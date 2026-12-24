@@ -334,33 +334,31 @@ async fn config_reload_keeps_a_sort_chosen_in_the_session(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn apply_filter_hides_dotfiles_until_enabled(cx: &mut TestAppContext) {
+async fn apply_filter_uses_native_hidden_semantics_until_enabled(cx: &mut TestAppContext) {
     let window = new_explorer(cx);
     window
         .update(cx, |page, _window, _cx| {
+            let mut hidden = file(".hidden", "file", 1);
+            // The Hidden bit is significant on Windows, not Linux.
+            hidden.attributes = 0x2;
             page.entries = vec![
-                file(".hidden", "file", 1),
+                hidden,
+                file(".workspace", "dir", 0),
                 file("visible.txt", "file", 2),
                 file("docs", "dir", 0),
             ].into_iter().map(std::sync::Arc::new).collect();
 
             page.show_hidden = false;
             page.apply_filter();
-            assert!(
-                page.filtered_entries
-                    .iter()
-                    .all(|entry| entry.name != ".hidden")
-            );
-            assert_eq!(page.filtered_entries.len(), 2);
+            assert!(page.filtered_entries.iter().all(|entry| entry.name != ".hidden"));
+            assert_eq!(page.filtered_entries.iter().any(|entry| entry.name == ".workspace"), cfg!(windows));
+            assert_eq!(page.filtered_entries.len(), if cfg!(windows) { 3 } else { 2 });
 
             page.show_hidden = true;
             page.apply_filter();
-            assert!(
-                page.filtered_entries
-                    .iter()
-                    .any(|entry| entry.name == ".hidden")
-            );
-            assert_eq!(page.filtered_entries.len(), 3);
+            assert!(page.filtered_entries.iter().any(|entry| entry.name == ".hidden"));
+            assert!(page.filtered_entries.iter().any(|entry| entry.name == ".workspace"));
+            assert_eq!(page.filtered_entries.len(), 4);
         })
         .unwrap();
 }

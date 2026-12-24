@@ -99,8 +99,8 @@ pub struct ExplorerPane {
     /// The runs of `filtered_entries` under each group header; empty when
     /// not grouped. See [`Self::groups`].
     group_runs: Vec<super::grouping::Group>,
-    // Whether dotfiles are listed; driven by `ui.show_hidden` (config.md §5).
-    /// Whether dotfiles are listed; driven by `ui.show_hidden`.
+    // Whether native hidden entries are listed; driven by `ui.show_hidden` (config.md §5).
+    /// Whether native hidden entries are listed; driven by `ui.show_hidden`.
     pub show_hidden: bool,
     pub(crate) show_extensions: bool,
     // Identifier of the active icon pack; driven by `ui.icon_pack`.
