@@ -139,6 +139,7 @@ fn terminal_uses_exact_directory_without_shell_interpolation(){
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
     const SAMPLE: &str = r#"{"blockdevices":[
       {"path":"/dev/nvme0n1p2","type":"part","uuid":"root","maj:min":"259:2","mountpoints":["/"],"fsavail":104,"fssize":200},
       {"path":"/dev/nvme0n1p1","type":"part","uuid":"efi","maj:min":"259:1","mountpoints":["/boot/efi"]},
@@ -147,6 +148,7 @@ mod tests {
       {"path":"/dev/sdb1","type":"part","label":"Multiple","uuid":"multi","maj:min":"8:17","mountpoints":["/","/media/test"]},
       {"path":"/dev/sdc1","type":"part","uuid":"other","maj:min":"8:33","mountpoints":[null]}
     ]}"#;
+    #[cfg(target_os = "linux")]
     #[test]
     fn machine_root_first_and_only_mounted_data_is_ejectable() {
         let volumes = parse_volumes(SAMPLE, "KRATOS").unwrap();
