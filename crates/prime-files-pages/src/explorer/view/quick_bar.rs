@@ -29,7 +29,7 @@ pub fn render(
     } else if page.quick_recursive {
         t!("Buscar nas subpastas…").to_string()
     } else {
-        tf!("Filtrar {files} arquivos…", files = files)
+        t!("Filtrar a pasta atual").to_string()
     };
     input.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
 
@@ -190,6 +190,16 @@ pub fn render(
                             button
                                 .text_color(rgb(theme::muted()))
                                 .hover(|button| button.bg(rgb(theme::bg_hover())))
+                        })
+                        .tooltip(move |window, cx| {
+                            if recursive {
+                                Tooltip::new(t!("Filtrar a pasta atual")).build(window, cx)
+                            } else {
+                                Tooltip::new(prime_files_core::shortcuts::with_keys(
+                                    t!("Buscar nas subpastas"),
+                                    prime_files_core::shortcuts::Action::SearchSubfolders,
+                                )).build(window, cx)
+                            }
                         })
                         .on_click(cx.listener(|page, _, window, cx| {
                             page.set_quick_recursive(!page.quick_recursive, window, cx);
