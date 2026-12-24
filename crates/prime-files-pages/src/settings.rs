@@ -408,7 +408,7 @@ impl SettingsPage {
         let mut page = Self {
             section: SettingsSection::General,
             config: Config::default(),
-            glass_slider: Self::make_glass_slider(45,cx),
+            glass_slider: Self::make_glass_slider(30,cx),
             glass_save: None,
             status: None,
             confirm_reset: false,
@@ -2015,7 +2015,7 @@ impl SettingsPage {
                         div().flex().items_center().gap_3().w(px(240.))
                             .child(gpui_component::slider::Slider::new(&self.glass_slider).disabled(mode!=ThemeMode::Glass).w(px(180.)))
                             .child(format!("{}%",self.glass_slider.read(cx).value())),
-                    ).reset(("theme","glass_transparency"),self.config.theme.glass_transparency==45,"45"),
+                    ).reset(("theme","glass_transparency"),self.config.theme.glass_transparency==30,"30"),
                     Row::hint(
                         t!("Cor de destaque"),
                         if custom {

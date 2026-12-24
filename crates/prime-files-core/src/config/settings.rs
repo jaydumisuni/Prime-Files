@@ -119,7 +119,7 @@ impl Default for Theme {
         Self {
             mode: ThemeMode::Glass,
             accent: "prime".to_string(),
-            glass_transparency: 45,
+            glass_transparency: 30,
         }
     }
 }
@@ -1467,7 +1467,7 @@ impl Config {
              \n\
              [theme]\n\
              mode = \"glass\"   # \"glass\" | \"system\" | \"light\" | \"dark\"\n\
-             glass_transparency = 45 # desktop visibility, 0–85 percent\n\
+             glass_transparency = 30 # desktop visibility, 0–85 percent\n\
              accent = \"prime\"   # \"prime\" | \"orange\" | \"blue\" | \"teal\" | \"green\" | \"purple\" | \"pink\" | \"red\" | hex\n\
              \n\
              [ui]\n\
@@ -2965,7 +2965,7 @@ mod tests {
 
     #[test]
     fn glass_transparency_default_and_clamped() {
-        assert_eq!(Config::default().theme.glass_transparency,45);
+        assert_eq!(Config::default().theme.glass_transparency,30);
         for (value,expected) in [(0,0),(50,50),(100,85),(-5,0)] {
             let (cfg,_)=Config::from_toml_str(&format!("[theme]\nglass_transparency = {value}"));
             assert_eq!(cfg.theme.glass_transparency,expected);

@@ -965,7 +965,7 @@
           "type": "string"
         },
         "glass_transparency": {
-          "default": 45,
+          "default": 30,
           "description": "Desktop visibility in Prime Glass, percent (0–85).",
           "maximum": 255,
           "minimum": 0,
@@ -1287,7 +1287,7 @@
       "$ref": "#/$defs/Theme",
       "default": {
         "accent": "prime",
-        "glass_transparency": 45,
+        "glass_transparency": 30,
         "mode": "glass"
       },
       "description": "Appearance settings."

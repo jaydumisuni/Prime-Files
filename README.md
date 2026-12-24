@@ -22,7 +22,7 @@ SHA-256 checksums and does not replace the desktop's existing file manager.
 
 ## Features
 
-- Prime Glass appearance with custom accent colours.
+- Native Prime Glass appearance with custom accent colours and adjustable desktop transparency (fresh-install default 30%, range 0–85%; requires a compositor).
 - Tabs, dual panes, details/list/icons/tree views, previews and shortcuts.
 - This Machine, expandable local volume navigation, editable folder path,
   Copy Path and Open Terminal Here.

@@ -11,7 +11,7 @@ pub mod theme {
     // startup, before the first window opens, so no frame ever reads it torn.
     static DARK: AtomicBool = AtomicBool::new(false);
     static GLASS: AtomicBool = AtomicBool::new(false);
-    static TRANSPARENCY: AtomicU32 = AtomicU32::new(45);
+    static TRANSPARENCY: AtomicU32 = AtomicU32::new(30);
     pub fn set_glass_transparency(percent:u8) { TRANSPARENCY.store(u32::from(percent.min(85)), Ordering::Relaxed); }
 
     pub fn set_glass(glass: bool) { GLASS.store(glass, Ordering::Relaxed); }
@@ -41,7 +41,7 @@ pub mod theme {
         ((color&0xFFFFFF)<<8)|alpha
     }
     pub fn surface_rgba(color:u32,glass:bool,layer:Surface)->u32 {
-        surface_with_transparency(color,glass,layer,45)
+        surface_with_transparency(color,glass,layer,30)
     }
     pub fn surface(color:u32,layer:Surface)->u32 {
         if is_glass() && layer==Surface::Workspace { return (color&0xFFFFFF)<<8; }

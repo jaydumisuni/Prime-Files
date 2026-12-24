@@ -30,7 +30,8 @@ XDG 環境変数 `$XDG_CONFIG_HOME` / `$XDG_DATA_HOME` / `$XDG_CACHE_HOME` を�
 schema_version = 1
 
 [theme]
-mode = "dark"   # "light" | "dark" | "system"
+mode = "glass"   # "glass" | "light" | "dark" | "system"
+glass_transparency = 30 # 0–85 percent; native compositor, no wallpaper imitation
 accent = "orange"   # "orange" | "blue" | "teal" | "green" | "purple" | "pink" | "red" | hex
 
 [ui]
