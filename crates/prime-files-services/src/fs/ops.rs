@@ -36,6 +36,38 @@ pub mod transfers {
     // starts after a cancel cannot inherit it.
     static CANCELS: AtomicU64 = AtomicU64::new(0);
     static BATCHES: AtomicUsize = AtomicUsize::new(0);
+    static PAUSES: AtomicU64 = AtomicU64::new(0);
+    static RESUMABLES: AtomicUsize = AtomicUsize::new(0);
+
+    /// Optional pause control only for explicit resumable work. It deliberately
+    /// does not alter the existing cancel generation of ordinary file copies.
+    pub struct ResumableBatch {
+        generation: u64,
+    }
+    impl ResumableBatch {
+        pub fn begin() -> Self {
+            let generation=PAUSES.load(Ordering::SeqCst);
+            RESUMABLES.fetch_add(1,Ordering::SeqCst);
+            Self {generation}
+        }
+        pub fn paused(&self) -> bool {
+            self.generation!=PAUSES.load(Ordering::SeqCst)
+        }
+    }
+    impl Drop for ResumableBatch {
+        fn drop(&mut self) {
+            RESUMABLES.fetch_sub(1,Ordering::SeqCst);
+        }
+    }
+    /// Pause only currently active resumable copies.
+    pub fn pause_resumable() {
+        PAUSES.fetch_add(1,Ordering::SeqCst);
+    }
+    /// Whether an explicitly resumable copy is active.
+    pub fn can_pause() -> bool {
+        RESUMABLES.load(Ordering::SeqCst)>0
+    }
+
 
     thread_local! {
         // What `CANCELS` read when this thread's batch began.
@@ -166,6 +198,21 @@ pub mod transfers {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn explicit_pause_does_not_cancel_ordinary_copy_batches() {
+            let _ordinary=Batch::begin();
+            let resume=ResumableBatch::begin();
+            assert!(can_pause());
+            assert!(!resume.paused());
+            pause_resumable();
+            assert!(resume.paused());
+            assert!(!batch_cancelled());
+            drop(resume);
+            assert!(!can_pause());
+            let later=ResumableBatch::begin();
+            assert!(!later.paused());
+        }
 
         #[test]
         fn a_transfer_is_listed_until_dropped() {
