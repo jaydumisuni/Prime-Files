@@ -2593,7 +2593,6 @@ mod tests {
         assert!(dotted.starts_with(r"\\?\C:\n"), "{dotted}");
     }
 
-    #[cfg(unix)]
     #[test]
     fn logical_nested_copy_and_cut_keep_total_until_batch_ends() {
         let temp=tempfile::tempdir().unwrap();
@@ -2618,7 +2617,6 @@ mod tests {
         assert_eq!(fs::read(&moved).unwrap(),[9u8;60]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn cancelled_tracked_copy_preserves_original() {
         let temp=tempfile::tempdir().unwrap();
