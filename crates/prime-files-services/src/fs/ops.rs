@@ -218,7 +218,7 @@ pub mod transfers {
     /// One copy in progress; it leaves the list when dropped.
     pub struct Transfer {
         destination: PathBuf,
-        batch:Option<(u64,u64)>,
+        batch:Option<(u64,u64,bool)>,
     }
 
     impl Transfer {
@@ -235,12 +235,12 @@ pub mod transfers {
         fn start_kind(destination: &Path, compression: bool) -> Self {
             let mut current=active();
             current.insert(destination.to_path_buf(), (0, 0, compression));
-            let batch=if !compression && STOPPABLE.get() {
+            let batch=if !compression {
                 AGGREGATE_ID.get().and_then(|id| {
                     let mut all=aggregates();
                     let b=all.get_mut(&id)?;
                     b.leaves.insert(destination.to_path_buf());
-                    Some((id,b.copied))
+                    Some((id,b.copied,STOPPABLE.get()))
                 })
             } else {None};
             Self { destination: destination.to_path_buf(),batch }
@@ -252,7 +252,7 @@ pub mod transfers {
             if let Some(entry) = current.get_mut(&self.destination) {
                 *entry = (copied, total, entry.2);
             }
-            if let Some((id,base))=self.batch {
+            if let Some((id,base,true))=self.batch {
                 if let Some(b)=aggregates().get_mut(&id) {
                     b.copied=b.copied.max(base.saturating_add(copied));
                     if b.total>0 {b.copied=b.copied.min(b.total);}
@@ -265,7 +265,7 @@ pub mod transfers {
         fn drop(&mut self) {
             let mut current=active();
             current.remove(&self.destination);
-            if let Some((id,_))=self.batch {
+            if let Some((id,_,_))=self.batch {
                 if let Some(b)=aggregates().get_mut(&id) {b.leaves.remove(&self.destination);}
             }
         }
@@ -332,6 +332,11 @@ pub mod transfers {
             let batch=Batch::begin_paths([root.as_path()]);
             let id=batch.id.unwrap();
             assert_eq!(batch_progress(id), Some((0,40)));
+            {
+                let rollback=Transfer::start(&root.join("rollback"));
+                rollback.update(90,90);
+                assert_eq!(batch_progress(id),Some((0,40)));
+            }
             stoppable(|| {
                 let a=Transfer::start(&root.join("first"));
                 a.update(10,10);
