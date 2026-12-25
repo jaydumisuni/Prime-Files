@@ -284,6 +284,7 @@ fn seven_zip() -> Option<std::path::PathBuf> {
 // The OS still knows the installed program directories. Reuse the existing
 // installed decoder, not another engine or a hard-coded drive letter.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 fn known_program_files_dirs() -> impl Iterator<Item=PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows::Win32::UI::Shell::{
@@ -293,8 +294,11 @@ fn known_program_files_dirs() -> impl Iterator<Item=PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     [FOLDERID_ProgramFilesX64, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
         .into_iter()
+        // SAFETY: a successful call returns a CoTaskMemAlloc-owned,
+        // NUL-terminated UTF-16 buffer. Copy it before freeing it exactly once.
         .filter_map(|id| unsafe {
             let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
+            if raw.is_null() { return None; }
             let dir = PathBuf::from(std::ffi::OsString::from_wide(raw.as_wide()));
             CoTaskMemFree(Some(raw.0.cast()));
             Some(dir)
