@@ -235,7 +235,7 @@ impl ExplorerPane {
             // it, and it never gets here.
             let installed = this.update(cx, |pane, _| match pane.folder_watch.as_mut() {
                 Some(watch) => {
-                    watch.watcher = Some(watcher);
+                    watch.watcher = watcher;
                     watch._poll = poll;
                     true
                 }
@@ -345,16 +345,24 @@ impl ExplorerPane {
 fn start_watching(
     wanted: Vec<String>,
     sender: async_channel::Sender<Instant>,
-) -> Option<(notify::RecommendedWatcher, Vec<String>)> {
+) -> Option<(Option<notify::RecommendedWatcher>, Vec<String>)> {
     #[cfg(test)]
     tests::STARTED.lock().unwrap().extend(wanted.iter().cloned());
     let folders: Vec<String> = wanted.into_iter().filter(|folder| Path::new(folder).is_dir()).collect();
     if folders.is_empty() {
         return None;
     }
+    let reconcile = sender.clone();
     let watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-        let Ok(event) = result else {
-            return;
+        let event = match result {
+            Ok(event) => event,
+            Err(error) => {
+                // A native overflow/error can hide a change. Reconcile the
+                // rows rather than silently keeping the stale listing.
+                tracing::debug!("folder notification error: {error}");
+                let _ = sender.try_send(Instant::now());
+                return;
+            }
         };
         // Reading a file (a thumbnail, the preview, a sound under the
         // mouse) changes nothing in the listing.
@@ -369,7 +377,10 @@ fn start_watching(
         Ok(watcher) => watcher,
         Err(error) => {
             tracing::warn!("cannot watch {}: {error}", folders[0]);
-            return None;
+            // Even if the native watcher cannot start, keep the existing
+            // adaptive polling fallback alive for these folders.
+            let _ = reconcile.try_send(Instant::now());
+            return Some((None, folders));
         }
     };
     // A drive that sends no notifications — the virtual drive of Google
@@ -389,12 +400,15 @@ fn start_watching(
             }
         }
     }
-    Some((watcher, polled))
+    // The initial listing predates this asynchronous registration. One
+    // reconciliation closes the gap; future updates remain native-driven.
+    let _ = reconcile.try_send(Instant::now());
+    Some((Some(watcher), polled))
 }
 
 // Looks at `folders` every [`POLL`] or more and signals when what a listing
 // would show of them (names, sizes, dates, attributes) changed. The reading
-// runs off the UI thread; the first look only records the starting point.
+// runs off the UI thread; the first look also reconciles changes before its baseline.
 // Reading a Google Drive folder of thousands of files every 3 s regardless
 // would keep a core busy for a folder that is just open: the wait follows
 // what the last look cost ([`paced`]), and is longer behind another window
@@ -429,7 +443,7 @@ fn poll(
             looked = Instant::now();
             #[cfg(test)]
             tests::LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if last.is_some_and(|last| last != now) && changed.send(Instant::now()).await.is_err() {
+            if last != Some(now) && changed.send(Instant::now()).await.is_err() {
                 return;
             }
             last = Some(now);
@@ -545,6 +559,46 @@ mod tests {
         panic!("the watch never started: {:?}", watching(cx));
     }
 
+    // A change after the initial listing but before the native watch starts
+    // has no OS notification. The one initial reconciliation covers it,
+    // without needing a second external write or manually refreshing.
+    #[test]
+    fn native_watch_reconciles_the_pre_registration_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let listed = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(listed, 0);
+        std::fs::write(dir.path().join("arrived.txt"), "x").unwrap();
+        let (sender, receiver) = async_channel::unbounded();
+        let _watch = super::start_watching(vec![dir.path().to_string_lossy().into_owned()], sender).unwrap();
+        assert!(receiver.try_recv().is_ok(), "watch registration must reconcile the initial gap");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    // A real native watch emits updates for ordinary external changes.
+    #[test]
+    fn native_watch_external_create_rename_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sender, receiver) = async_channel::unbounded();
+        let _watch = super::start_watching(vec![dir.path().to_string_lossy().into_owned()], sender).unwrap();
+        while receiver.try_recv().is_ok() {}
+        let wait = || {
+            let deadline = Instant::now() + std::time::Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if receiver.try_recv().is_ok() { return; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("native filesystem change did not signal");
+        };
+        let a = dir.path().join("created.txt");
+        let b = dir.path().join("renamed.txt");
+        std::fs::write(&a, "x").unwrap();
+        wait();
+        std::fs::rename(&a, &b).unwrap();
+        wait();
+        std::fs::remove_file(&b).unwrap();
+        wait();
+    }
+
     // Pumps the test's clock along with the real one, so the watcher's
     // timers keep the pace of the writes on real threads.
     fn pump(cx: &mut TestAppContext, real: std::time::Duration) {
@@ -554,6 +608,29 @@ mod tests {
             cx.run_until_parked();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+    }
+
+    // Integration: force the initial listing to finish before the native
+    // registration, add a file in that gap, and let the real watcher refresh
+    // the open pane without navigation or a manual refresh.
+    #[gpui::test]
+    async fn open_folder_reconciles_changes_before_registration(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let window = pane(cx);
+        let block_registration = STARTED.lock().unwrap();
+        window.update(cx, |pane, _, cx| {
+            pane.cwd = dir.path().to_string_lossy().into_owned();
+            pane.reload(cx);
+        }).unwrap();
+        assert!(names(&window, cx).is_empty());
+        std::fs::write(dir.path().join("arrived.txt"), "x").unwrap();
+        drop(block_registration);
+        for _ in 0..300 {
+            pump(cx, std::time::Duration::from_millis(20));
+            if names(&window, cx) == ["arrived.txt"] { return; }
+        }
+        panic!("a file created before watch registration never appeared in the pane");
     }
 
     // A pane on `folder`, listed and watched.
@@ -573,7 +650,15 @@ mod tests {
                 })
                 .unwrap();
             if ready {
-                return window;
+                // The watch's initial reconciliation is a single refresh,
+                // not an external change measured by the callers.
+                for _ in 0..300 {
+                    pump(cx, std::time::Duration::from_millis(20));
+                    if window.read_with(cx, |pane, _| !pane.listing_pending && pane.listing_generation >= 2).unwrap() {
+                        return window;
+                    }
+                }
+                panic!("the watch never reconciled its initial listing");
             }
         }
         panic!("the folder was never listed and watched");
