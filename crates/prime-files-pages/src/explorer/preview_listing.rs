@@ -272,12 +272,45 @@ fn seven_zip() -> Option<std::path::PathBuf> {
     let installed = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
         .iter()
         .filter_map(std::env::var_os)
-        .map(|dir| Path::new(&dir).join("7-Zip").join("7z.exe"));
+        .map(PathBuf::from);
     let on_path = std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).map(|dir| dir.join("7z.exe")).collect::<Vec<_>>())
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .unwrap_or_default();
-    installed.chain(on_path).find(|candidate| candidate.is_file())
+    windows_seven_zip_from_paths(installed, on_path)
     }
+}
+
+// A service/portable launcher may legitimately omit ProgramFiles and PATH.
+// The OS still knows the installed program directories. Reuse the existing
+// installed decoder, not another engine or a hard-coded drive letter.
+#[cfg(windows)]
+fn known_program_files_dirs() -> impl Iterator<Item=PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX64, FOLDERID_ProgramFilesX86,
+        KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    use windows::Win32::System::Com::CoTaskMemFree;
+    [FOLDERID_ProgramFilesX64, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
+        .into_iter()
+        .filter_map(|id| unsafe {
+            let raw = SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None).ok()?;
+            let dir = PathBuf::from(std::ffi::OsString::from_wide(raw.as_wide()));
+            CoTaskMemFree(Some(raw.0.cast()));
+            Some(dir)
+        })
+}
+
+#[cfg(windows)]
+fn windows_seven_zip_from_paths(
+    installed: impl IntoIterator<Item=PathBuf>,
+    on_path: impl IntoIterator<Item=PathBuf>,
+) -> Option<PathBuf> {
+    installed.into_iter()
+        .chain(known_program_files_dirs())
+        .map(|dir| dir.join("7-Zip").join("7z.exe"))
+        .chain(on_path.into_iter().map(|dir| dir.join("7z.exe")))
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(not(windows))]
@@ -1383,6 +1416,18 @@ mod tests {
         assert_eq!(publish_member_path("docs/a b.txt").unwrap(),Path::new("docs").join("a b.txt"));
         assert!(parse_safe_tar_listing("lrwxrwxrwx user/group 0 2026-12-24 12:00 link -> /outside").is_err());
         assert!(parse_rar_listing("Name: link\nType: Unix symlink\n").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn archive_decoder_uses_known_program_folder_without_environment() {
+        // Native test on hosts with 7-Zip installed; no global env mutation.
+        let expected = known_program_files_dirs()
+            .map(|dir| dir.join("7-Zip").join("7z.exe"))
+            .find(|path| path.is_file());
+        if let Some(expected) = expected {
+            assert_eq!(windows_seven_zip_from_paths([], []), Some(expected));
+        }
     }
 
     #[test]
