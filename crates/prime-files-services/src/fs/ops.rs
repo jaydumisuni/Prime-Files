@@ -34,6 +34,39 @@ pub mod transfers {
 
     // Counted rather than a flag: nothing has to clear it, so a batch that
     // starts after a cancel cannot inherit it.
+    // Logical paste plans remain registered across every file and nested directory.
+    struct Aggregate {
+        sizes: HashMap<PathBuf,u64>,
+        total: u64,
+        copied: u64,
+        completed: u64,
+        leaves: std::collections::HashSet<PathBuf>,
+    }
+    static AGGREGATES: LazyLock<Mutex<HashMap<u64,Aggregate>>> = LazyLock::new(Default::default);
+    static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
+
+    fn aggregates() -> std::sync::MutexGuard<'static,HashMap<u64,Aggregate>> {
+        AGGREGATES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn tree_bytes(path:&Path) -> std::io::Result<u64> {
+        let meta=std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() { return Ok(0); }
+        if meta.is_file() { return Ok(meta.len()); }
+        if !meta.is_dir() { return Ok(0); }
+        let mut size=0u64;
+        for entry in std::fs::read_dir(path)? {
+            if batch_cancelled() { return Err(std::io::ErrorKind::Interrupted.into()); }
+            size=size.saturating_add(tree_bytes(&entry?.path())?);
+        }
+        Ok(size)
+    }
+
+    #[cfg(test)]
+    fn batch_progress(id:u64)->Option<(u64,u64)> {
+        aggregates().get(&id).map(|b|(b.copied,b.total))
+    }
+
     static CANCELS: AtomicU64 = AtomicU64::new(0);
     static BATCHES: AtomicUsize = AtomicUsize::new(0);
     static PAUSES: AtomicU64 = AtomicU64::new(0);
@@ -73,12 +106,14 @@ pub mod transfers {
         // What `CANCELS` read when this thread's batch began.
         static BATCH: Cell<Option<u64>> = const { Cell::new(None) };
         static STOPPABLE: Cell<bool> = const { Cell::new(false) };
+        static AGGREGATE_ID: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
     /// A batch of copies the person can cancel, on the thread that runs it.
     pub struct Batch {
         // Tied to the thread whose `BATCH` it set.
         _on_this_thread: PhantomData<*const ()>,
+        id: Option<u64>,
     }
 
     impl Batch {
@@ -86,8 +121,44 @@ pub mod transfers {
         pub fn begin() -> Self {
             BATCH.set(Some(CANCELS.load(Ordering::SeqCst)));
             BATCHES.fetch_add(1, Ordering::SeqCst);
-            Self { _on_this_thread: PhantomData }
+            Self { _on_this_thread: PhantomData, id:None }
         }
+
+        /// Starts a logical transfer for all selected sources, counting nested files
+        /// before copying; unknown totals are reported without an ETA.
+        pub fn begin_paths<'a>(paths:impl IntoIterator<Item=&'a Path>)->Self {
+            let mut batch=Self::begin();
+            let id=NEXT_BATCH.fetch_add(1,Ordering::Relaxed);
+            let mut sizes=HashMap::new();
+            let mut total=0u64;
+            let mut known=true;
+            for path in paths {
+                match tree_bytes(path) {
+                    Ok(size)=>{sizes.insert(path.to_path_buf(),size);total=total.saturating_add(size);}
+                    Err(_)=>known=false,
+                }
+            }
+            aggregates().insert(id,Aggregate {sizes,total:if known {total}else{0},copied:0,completed:0,leaves:Default::default()});
+            AGGREGATE_ID.set(Some(id));
+            batch.id=Some(id);
+            batch
+        }
+
+        /// A successfully landed item may have been a same-volume rename.
+        /// Credit its logical bytes even if no physical copy was needed.
+        pub fn item_done(&self,path:&Path) {
+            if let Some(id)=self.id {
+                if let Some(b)=aggregates().get_mut(&id) {
+                    if let Some(size)=b.sizes.remove(path) {
+                        b.completed=b.completed.saturating_add(size);
+                        b.copied=b.copied.max(b.completed);
+                    }
+                }
+            }
+        }
+
+        #[cfg(test)]
+        pub(super) fn progress_for_test(&self)->Option<(u64,u64)> { self.id.and_then(batch_progress) }
 
         /// Cancels only this thread's batch: a test beside others that are
         /// running must not stop theirs.
@@ -99,6 +170,7 @@ pub mod transfers {
 
     impl Drop for Batch {
         fn drop(&mut self) {
+            if let Some(id)=self.id { aggregates().remove(&id); AGGREGATE_ID.set(None); }
             BATCH.set(None);
             BATCHES.fetch_sub(1, Ordering::SeqCst);
         }
@@ -120,6 +192,9 @@ pub mod transfers {
         BATCH.get().is_some_and(|began| began != CANCELS.load(Ordering::SeqCst))
     }
 
+    #[cfg(not(windows))]
+    pub(super) fn tracked_copy()->bool { STOPPABLE.get() && AGGREGATE_ID.get().is_some() }
+
     pub(super) fn should_stop() -> bool {
         STOPPABLE.get() && batch_cancelled()
     }
@@ -133,7 +208,7 @@ pub mod transfers {
     pub fn any_active() -> bool { BATCHES.load(Ordering::SeqCst)>0 || RESUMABLES.load(Ordering::SeqCst)>0 || !active().is_empty() }
 
     pub fn can_cancel() -> bool {
-        BATCHES.load(Ordering::SeqCst) > 0 && !active().is_empty()
+        BATCHES.load(Ordering::SeqCst) > 0
     }
 
     fn active() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (u64, u64, bool)>> {
@@ -143,6 +218,7 @@ pub mod transfers {
     /// One copy in progress; it leaves the list when dropped.
     pub struct Transfer {
         destination: PathBuf,
+        batch:Option<(u64,u64)>,
     }
 
     impl Transfer {
@@ -157,21 +233,41 @@ pub mod transfers {
         }
 
         fn start_kind(destination: &Path, compression: bool) -> Self {
-            active().insert(destination.to_path_buf(), (0, 0, compression));
-            Self { destination: destination.to_path_buf() }
+            let mut current=active();
+            current.insert(destination.to_path_buf(), (0, 0, compression));
+            let batch=if !compression && STOPPABLE.get() {
+                AGGREGATE_ID.get().and_then(|id| {
+                    let mut all=aggregates();
+                    let b=all.get_mut(&id)?;
+                    b.leaves.insert(destination.to_path_buf());
+                    Some((id,b.copied))
+                })
+            } else {None};
+            Self { destination: destination.to_path_buf(),batch }
         }
 
         /// Records how many source bytes have been processed.
         pub fn update(&self, copied: u64, total: u64) {
-            if let Some(entry) = active().get_mut(&self.destination) {
+            let mut current=active();
+            if let Some(entry) = current.get_mut(&self.destination) {
                 *entry = (copied, total, entry.2);
+            }
+            if let Some((id,base))=self.batch {
+                if let Some(b)=aggregates().get_mut(&id) {
+                    b.copied=b.copied.max(base.saturating_add(copied));
+                    if b.total>0 {b.copied=b.copied.min(b.total);}
+                }
             }
         }
     }
 
     impl Drop for Transfer {
         fn drop(&mut self) {
-            active().remove(&self.destination);
+            let mut current=active();
+            current.remove(&self.destination);
+            if let Some((id,_))=self.batch {
+                if let Some(b)=aggregates().get_mut(&id) {b.leaves.remove(&self.destination);}
+            }
         }
     }
 
@@ -195,16 +291,22 @@ pub mod transfers {
     /// summed. A zero total signals an active transfer whose total is not
     /// yet known, so the aggregate must not advertise a misleading ETA.
     pub fn summary() -> Option<(usize, u64, u64)> {
-        let active = active();
-        if active.is_empty() {
-            return None;
-        }
-        summary_with_kind_inner(&active).map(|(count,done,total,_)|(count,done,total))
+        summary_with_kind().map(|(count,done,total,_)|(count,done,total))
     }
 
     /// Same aggregate progress, with the number of compression operations.
     pub fn summary_with_kind() -> Option<(usize,u64,u64,usize)> {
-        summary_with_kind_inner(&active())
+        let a=active();
+        let batches=aggregates();
+        if batches.is_empty() {return summary_with_kind_inner(&a);}
+        let other:HashMap<_,_>=a.iter().filter(|(p,_)| !batches.values().any(|b|b.leaves.contains(*p))).map(|(p,v)|(p.clone(),*v)).collect();
+        let (mut count,mut copied,mut total,compression)=summary_with_kind_inner(&other).unwrap_or((0,0,0,0));
+        let mut unknown=count>0&&total==0;
+        for b in batches.values() {
+            count+=1;copied=copied.saturating_add(b.copied);
+            total=total.saturating_add(b.total);unknown|=b.total==0;
+        }
+        Some((count,copied,if unknown {0}else{total},compression))
     }
 
     fn summary_with_kind_inner(active:&HashMap<PathBuf,(u64,u64,bool)>) -> Option<(usize,u64,u64,usize)> {
@@ -220,6 +322,33 @@ pub mod transfers {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn nested_batch_progress_stays_aggregate_between_files() {
+            let root=std::env::temp_dir().join(format!("prime-aggregate-{}",std::process::id()));
+            std::fs::create_dir_all(root.join("nested")).unwrap();
+            std::fs::write(root.join("first"), [0; 10]).unwrap();
+            std::fs::write(root.join("nested/second"), [0; 30]).unwrap();
+            let batch=Batch::begin_paths([root.as_path()]);
+            let id=batch.id.unwrap();
+            assert_eq!(batch_progress(id), Some((0,40)));
+            stoppable(|| {
+                let a=Transfer::start(&root.join("first"));
+                a.update(10,10);
+                assert_eq!(batch_progress(id),Some((10,40)));
+                drop(a);
+                assert_eq!(batch_progress(id),Some((10,40)));
+                let b=Transfer::start(&root.join("nested/second"));
+                b.update(15,30);
+                assert_eq!(batch_progress(id),Some((25,40)));
+                drop(b);
+            });
+            batch.item_done(&root);
+            assert_eq!(batch_progress(id),Some((40,40)));
+            drop(batch);
+            assert_eq!(batch_progress(id),None);
+            std::fs::remove_dir_all(root).unwrap();
+        }
 
         #[test]
         fn compression_progress_is_distinguished_without_losing_copy_totals() {
@@ -1100,6 +1229,9 @@ fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
 
 #[cfg(not(windows))]
 fn copy_file_claiming(from: &Path, to: &Path) -> ClaimResult<()> {
+    if transfers::should_stop() {
+        return Err(ClaimFailure::untouched(std::io::Error::new(std::io::ErrorKind::Interrupted,"Copy cancelled")));
+    }
     // Opening the source first, so a source that cannot be read fails before the
     // destination name is taken.
     let source = fs::File::open(from).map_err(ClaimFailure::untouched)?;
@@ -1133,7 +1265,24 @@ fn fill_file(
     mut source: fs::File,
     mut destination: fs::File,
 ) -> Result<()> {
-    std::io::copy(&mut source, &mut destination)?;
+    if transfers::tracked_copy() {
+        use std::io::{Read,Write};
+        let total=source.metadata()?.len();
+        let transfer=transfers::Transfer::start(to);
+        transfer.update(0,total);
+        let mut buffer=vec![0u8;128*1024];
+        let mut copied=0u64;
+        loop {
+            if transfers::should_stop() { return Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"Copy cancelled").into()); }
+            let n=source.read(&mut buffer)?;
+            if n==0 {break;}
+            destination.write_all(&buffer[..n])?;
+            copied=copied.saturating_add(n as u64);
+            transfer.update(copied,total);
+        }
+    } else {
+        std::io::copy(&mut source, &mut destination)?;
+    }
     // After the contents, so a read-only mode cannot stop the copy that has to
     // happen first.
     fs::set_permissions(to, fs::metadata(from)?.permissions())?;
@@ -1311,8 +1460,7 @@ pub fn was_cancelled(error: &Error) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = error;
-        false
+        matches!(error, Error::Io(io) if io.kind()==std::io::ErrorKind::Interrupted && io.to_string()=="Copy cancelled")
     }
 }
 
@@ -2438,6 +2586,46 @@ mod tests {
         let dotted = format!(r"C:\pasta\..\{}", "n".repeat(300));
         let dotted = String::from_utf16_lossy(&wide(Path::new(&dotted)));
         assert!(dotted.starts_with(r"\\?\C:\n"), "{dotted}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn logical_nested_copy_and_cut_keep_total_until_batch_ends() {
+        let temp=tempfile::tempdir().unwrap();
+        let source=temp.path().join("source");
+        fs::create_dir_all(source.join("nested")).unwrap();
+        fs::write(source.join("first"),[3u8;8]).unwrap();
+        fs::write(source.join("nested/second"),[7u8;32]).unwrap();
+        let other=temp.path().join("other");
+        fs::write(&other,[9u8;60]).unwrap();
+        let dest=temp.path().join("dest");
+        let moved=temp.path().join("moved");
+        let batch=transfers::Batch::begin_paths([source.as_path(),other.as_path()]);
+        transfers::stoppable(||copy_path_no_replace(&source,&dest)).unwrap();
+        batch.item_done(&source);
+        assert_eq!(batch.progress_for_test(),Some((40,100)));
+        assert_eq!(fs::read(dest.join("nested/second")).unwrap(),[7u8;32]);
+        assert!(source.exists());
+        transfers::stoppable(||move_path_no_replace(&other,&moved)).unwrap();
+        batch.item_done(&other);
+        assert_eq!(batch.progress_for_test(),Some((100,100)));
+        assert!(!other.exists());
+        assert_eq!(fs::read(&moved).unwrap(),[9u8;60]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_tracked_copy_preserves_original() {
+        let temp=tempfile::tempdir().unwrap();
+        let source=temp.path().join("source");
+        fs::write(&source,[3u8;8]).unwrap();
+        let dest=temp.path().join("dest");
+        let batch=transfers::Batch::begin_paths([source.as_path()]);
+        batch.cancel_on_this_thread();
+        let failure=transfers::stoppable(||copy_path_no_replace(&source,&dest)).unwrap_err();
+        assert!(was_cancelled(&failure.into_error()));
+        assert!(!dest.exists());
+        assert_eq!(fs::read(&source).unwrap(),[3u8;8]);
     }
 
     #[cfg(windows)]

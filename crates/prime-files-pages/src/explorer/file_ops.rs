@@ -1003,7 +1003,7 @@ impl ExplorerPane {
                         continue;
                     };
                     let (speed, eta) = rate.sample(started.elapsed(), count, copied, total);
-                    let percent = if total > 0 { ((copied as u128 * 100) / total as u128).min(100).to_string() } else { "—".into() };
+                    let percent = if total > 0 { ((copied as u128 * 100) / total as u128).min(99).to_string() } else { "—".into() };
                     let text = if compression == count { tf!(
                         "Compactando… {percent}% ({copied} de {total} processados)",
                         percent = percent,
@@ -1015,8 +1015,7 @@ impl ExplorerPane {
                         copied = super::preview_listing::human_size(copied),
                         total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
                     ) } else { tf!(
-                        "Copiando {count} arquivo(s)… {percent}% ({copied} de {total})",
-                        count = count,
+                        "Processando… {percent}% ({copied} de {total})",
                         percent = percent,
                         copied = super::preview_listing::human_size(copied),
                         total = if total > 0 { super::preview_listing::human_size(total) } else { "—".into() },
@@ -1772,12 +1771,13 @@ impl ExplorerPane {
         } else {
             i18n::plural(total, k!("{n} item colado"), k!("{n} itens colados"))
         };
+        let completed_label = format!("{label} · 100%");
         self.run_fs_op_with(
             total,
             label,
             cx,
             move || {
-                let _batch = ops::transfers::Batch::begin();
+                let batch = ops::transfers::Batch::begin_paths(clear.iter().map(PathBuf::as_path).chain(resolved.iter().map(|(path,_)|path.as_path())));
                 let mut report = OpReport::default();
                 let mut failed = Vec::new();
                 // Where each item went, and whether moving it back undoes it
@@ -1812,6 +1812,7 @@ impl ExplorerPane {
                     };
                     match apply_to_free_name(mode, &src, &dst) {
                         Ok(applied) => {
+                            batch.item_done(&src);
                             report.applied(applied);
                             landed.push((src, dst, true));
                         }
@@ -1840,6 +1841,7 @@ impl ExplorerPane {
                     };
                     match result {
                         Ok((applied, dst, undoable)) => {
+                            batch.item_done(&src);
                             report.applied(applied);
                             landed.push((src, dst, undoable));
                         }
@@ -1848,6 +1850,9 @@ impl ExplorerPane {
                             failed.push(src);
                         }
                     }
+                }
+                if landed.len()==total && report.failures.is_empty() && report.cancelled==0 && report.leftovers.is_empty() {
+                    report.copy_note=Some((StatusLevel::Info,completed_label));
                 }
                 (report, (failed, landed))
             },

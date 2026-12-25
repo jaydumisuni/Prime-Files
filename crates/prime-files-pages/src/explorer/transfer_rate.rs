@@ -1,4 +1,4 @@
-//! Estimates the active transfer set, not the rest of a queued batch.
+//! Estimates the registered logical transfer set, including pending bytes in paste batches.
 use std::time::Duration;
 
 #[derive(Default)]
