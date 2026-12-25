@@ -1,0 +1,188 @@
+name: Prime Files shared preview package
+on:
+  push:
+    branches: [release/whole-folder-progress-20261225]
+permissions:
+  contents: write
+jobs:
+  package:
+    needs: windows-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: c231784c2098cc4b5648654cccdb14c87cb7905e
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Preserve packaging scripts and pin exact application source
+        run: |
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA" || git fetch --depth=2 origin "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          cp -a installer/linux "$RUNNER_TEMP/prime-files-packaging"
+          git checkout --detach "$SOURCE_SHA"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 installer/verify-release-authority.py
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libasound2-dev desktop-file-utils
+      - name: Shared core regression tests
+        run: cargo test --locked -p prime-files-core --lib
+      - name: Build optimized native application
+        run: |
+          rustc --version
+          df -h
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/usr/src/prime-files --remap-path-prefix=$HOME/.cargo=/usr/src/rust-deps"
+          cargo build --locked --profile dist -p prime-files --bin prime-files
+          cargo test --locked --profile dist -p prime-files-pages --lib hidden
+          cargo test --locked --profile dist -p prime-files-pages --lib explorer::quick_search::tests
+          cargo test --locked --profile dist -p prime-files-pages --lib explorer::transfer_rate::tests
+          cargo test --locked --profile dist -p prime-files-pages --lib only_folders_on_a_disk_are_analyzed
+          cargo test --locked --profile dist -p prime-files-pages --lib clearing_recursive_search_releases_only_clean_orphaned_previews
+          cargo test --locked --profile dist -p prime-files-pages --lib sizes_add_up_from_the_files_to_the_root
+          cargo test --locked --profile dist -p prime-files-pages --lib the_largest_files_and_the_types_are_kept
+          cargo test --locked --profile dist -p prime-files-pages --lib machine_nav::tests
+          cargo test --locked --profile dist -p prime-files-pages --lib terminal_uses_exact_directory_without_shell_interpolation
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_menu_
+          cargo test --locked --profile dist -p prime-files-pages --lib a_native_deflated_zip_is_inflated_with_crc
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_create::tests
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_password::tests
+          cargo test --locked --profile dist -p prime-files-pages --lib encrypted_zip_requires_password_and_never_publishes_wrong_attempt
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib transfers::tests -- --test-threads=1
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib logical_nested_copy_and_cut_keep_total_until_batch_ends -- --test-threads=1
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib cancelled_tracked_copy_preserves_original -- --test-threads=1
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib quickshare_provider::tests
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib nearby_provider::tests -- --test-threads=1
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_publish_rejects_unsafe_member_names
+          cargo test --locked --profile dist -p prime-files-pages --lib an_archive_folder_drops_every_archive_extension
+      - name: Make and verify Linux package
+        run: |
+          stage="$RUNNER_TEMP/prime-files-dist/prime-files-linux-x86_64"
+          mkdir -p "$stage"
+          strip --strip-all -o "$stage/prime-files" target/dist/prime-files
+          cp assets/icon/prime-files.png "$stage/"
+          cp LICENSE "$stage/"
+          cp "$RUNNER_TEMP/prime-files-packaging/"{install.sh,prime-files.desktop,README.txt} "$stage/"
+          printf '%s\n' "$SOURCE_SHA" > "$stage/SOURCE.txt"
+          chmod 755 "$stage/prime-files" "$stage/install.sh"
+          desktop-file-validate "$stage/prime-files.desktop"
+          file "$stage/prime-files"
+          ldd "$stage/prime-files" | tee "$RUNNER_TEMP/linked.txt"
+          ! grep -q 'not found' "$RUNNER_TEMP/linked.txt"
+          (cd "$stage" && sha256sum prime-files prime-files.png prime-files.desktop install.sh LICENSE README.txt SOURCE.txt > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          archive=Prime-Files-0.3.16-linux-x86_64-preview.tar.gz
+          tar -C "$RUNNER_TEMP/prime-files-dist" -czf "$RUNNER_TEMP/$archive" prime-files-linux-x86_64
+          (cd "$RUNNER_TEMP" && sha256sum "$archive" > "$archive.sha256")
+          tmp=$(mktemp -d)
+          tar -xf "$RUNNER_TEMP/$archive" -C "$tmp"
+          mkdir -p "$tmp/home"
+          HOME="$tmp/home" XDG_DATA_HOME="$tmp/home/.local/share" "$tmp/prime-files-linux-x86_64/install.sh"
+          cmp "$tmp/prime-files-linux-x86_64/prime-files" "$tmp/home/.local/bin/prime-files"
+      - name: Upload release assets to draft for physical runtime verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive=Prime-Files-0.3.16-linux-x86_64-preview.tar.gz
+          draft=$(gh release view prime-files-0.3.16-whole-folder-progress-20261225 --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq '[.isDraft,.targetCommitish]|@tsv')
+          test "$draft" = "$(printf 'true\t%s' "$SOURCE_SHA")"
+          gh release upload prime-files-0.3.16-whole-folder-progress-20261225 --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP/$archive" "$RUNNER_TEMP/$archive.sha256"
+  windows-package:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: c231784c2098cc4b5648654cccdb14c87cb7905e
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Pin exact shared application source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -ne $env:SOURCE_SHA) { throw "Unexpected pipeline parent" }
+          Copy-Item "installer/linux/RELEASE_NOTES.md" "$env:RUNNER_TEMP/prime-files-release-notes.md"
+          git checkout --detach $env:SOURCE_SHA
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $env:SOURCE_SHA) { throw "Source pin mismatch" }
+          python installer/verify-release-authority.py
+          if ($LASTEXITCODE -ne 0) { throw "Release authority check failed" }
+      - name: Build native Windows executable and indexer
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS="--remap-path-prefix=$env:GITHUB_WORKSPACE=C:\prime-files-src --remap-path-prefix=$env:USERPROFILE\.cargo=C:\rust-deps"
+          cargo build --locked --profile dist -p prime-files -p prime-files-indexer
+          if ($LASTEXITCODE -ne 0) { throw "Native build failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib hidden
+          if ($LASTEXITCODE -ne 0) { throw "Hidden semantics regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib explorer::quick_search::tests
+          if ($LASTEXITCODE -ne 0) { throw "Recursive search regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib explorer::transfer_rate::tests
+          if ($LASTEXITCODE -ne 0) { throw "Transfer rate regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib only_folders_on_a_disk_are_analyzed
+          if ($LASTEXITCODE -ne 0) { throw "Native storage path regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib clearing_recursive_search_releases_only_clean_orphaned_previews
+          if ($LASTEXITCODE -ne 0) { throw "Native regression clearing_recursive_search_releases_only_clean_orphaned_previews failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib sizes_add_up_from_the_files_to_the_root
+          if ($LASTEXITCODE -ne 0) { throw "Native regression sizes_add_up_from_the_files_to_the_root failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib the_largest_files_and_the_types_are_kept
+          if ($LASTEXITCODE -ne 0) { throw "Native regression the_largest_files_and_the_types_are_kept failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib machine_nav::tests
+          if ($LASTEXITCODE -ne 0) { throw "Native regression machine_nav::tests failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_menu_
+          if ($LASTEXITCODE -ne 0) { throw "Native regression archive_menu_ failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_decoder_uses_known_program_folder_without_environment
+          if ($LASTEXITCODE -ne 0) { throw "Windows archive decoder discovery failed" }
+          cargo test --locked --profile dist -p prime-files-core --lib
+          if ($LASTEXITCODE -ne 0) { throw "Core regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib a_native_deflated_zip_is_inflated_with_crc
+          if ($LASTEXITCODE -ne 0) { throw "Native Deflated ZIP regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib a_file_dragged_out_of_a_deflated_zip_is_inflated
+          if ($LASTEXITCODE -ne 0) { throw "Windows system-created Deflated ZIP regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_create::tests
+          if ($LASTEXITCODE -ne 0) { throw "ZIP compression regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_password::tests
+          if ($LASTEXITCODE -ne 0) { throw "Protected archive regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib encrypted_zip_requires_password_and_never_publishes_wrong_attempt
+          if ($LASTEXITCODE -ne 0) { throw "ZIP staged password regression failed" }
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib transfers::tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Transfer registry regression failed" }
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib logical_nested_copy_and_cut_keep_total_until_batch_ends -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Aggregate copy/cut regression failed" }
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib cancelled_tracked_copy_preserves_original -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Aggregate cancel regression failed" }
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib quickshare_provider::tests
+          if ($LASTEXITCODE -ne 0) { throw "Quick Share consumer regression failed" }
+          cargo test --locked --profile dist -p prime-files-services --features gui,nearby --lib nearby_provider::tests -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "Native Prime Drop loopback regression failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib archive_publish_rejects_unsafe_member_names
+          if ($LASTEXITCODE -ne 0) { throw "Native regression archive_publish_rejects_unsafe_member_names failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib an_archive_folder_drops_every_archive_extension
+          if ($LASTEXITCODE -ne 0) { throw "Native regression an_archive_folder_drops_every_archive_extension failed" }
+          cargo test --locked --profile dist -p prime-files-pages --lib system_fixed_and_unidentified_volumes_are_not_ejectable
+          if ($LASTEXITCODE -ne 0) { throw "Native regression system_fixed_and_unidentified_volumes_are_not_ejectable failed" }
+      - name: Package owner Windows setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
+          }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=0.3.16" "/DExeSource=..\target\dist\prime-files.exe" "/DIndexerSource=..\target\dist\prime-files-indexer.exe" installer\prime-files.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $installer = "dist\PrimeFiles-Setup-0.3.16.exe"
+          if (-not (Test-Path $installer)) { throw "Installer missing" }
+          Get-FileHash $installer -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content -Encoding ascii "dist\SHA256SUMS-Windows.txt"
+          Set-Content -Encoding ascii "dist\SOURCE-Windows.txt" $env:SOURCE_SHA
+          Get-Content "dist\SHA256SUMS-Windows.txt"
+      - name: Upload Windows assets to the same private draft
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create prime-files-0.3.16-whole-folder-progress-20261225 --repo $env:GITHUB_REPOSITORY --target $env:SOURCE_SHA --title "Prime Files 0.3.16 - Shared Preview" --draft --prerelease --notes-file "$env:RUNNER_TEMP/prime-files-release-notes.md" "dist\PrimeFiles-Setup-0.3.16.exe" "dist\SHA256SUMS-Windows.txt" "dist\SOURCE-Windows.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Draft creation/upload failed" }
